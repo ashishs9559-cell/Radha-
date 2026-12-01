@@ -237,6 +237,15 @@ class FirebaseRadhaAiService : RadhaAiService {
         } catch (e: Exception) {
             val root = lastError ?: e
             Log.e(TAG, "Firebase AI generation failed", root)
+            val rootMsg = root.message.orEmpty()
+            if (rootMsg.contains("Default FirebaseApp is not initialized", ignoreCase = true)) {
+                val initMessage = if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                    "Firebase is not configured in this APK build (google-services.json was missing when built). Rebuild after adding app/google-services.json."
+                } else {
+                    "इस APK में Firebase सेटअप शामिल नहीं हुआ है (बिल्ड के समय google-services.json मौजूद नहीं थी)। कृपया app/google-services.json जोड़कर APK दोबारा बिल्ड करें।"
+                }
+                throw IllegalStateException(initMessage, root)
+            }
             if (AiRetryPolicy.isTransientHighDemandError(root)) {
                 val friendlyMessage = if (preferredLanguage == AssistantLanguage.ENGLISH) {
                     "AI servers are experiencing heavy traffic right now. Please wait a few seconds and tap Retry."
