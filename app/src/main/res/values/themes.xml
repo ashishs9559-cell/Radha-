@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.RadhaAI" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/radha_space_black</item>
+    </style>
+</resources>

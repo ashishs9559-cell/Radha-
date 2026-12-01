@@ -1,0 +1,126 @@
+<resources>
+    <string name="app_name">Radha AI</string>
+    <string name="brand_header_title">RADHA AI</string>
+    <string name="brand_name_short">RADHA</string>
+    <string name="brand_subtitle">Ashish\'s Personal AI Assistant</string>
+    <string name="brand_subtitle_short">Your AI Assistant</string>
+    <string name="radha_greeting">नमस्ते Ashish! मैं RADHA हूँ, आपकी Personal AI Assistant। बताइए, मैं आपकी क्या मदद कर सकती हूँ?</string>
+    <string name="default_call_greeting">नमस्ते! मैं RADHA बोल रही हूँ, Ashish जी की Personal AI Assistant। बताइए, क्या संदेश देना है?</string>
+
+    <!-- Status indicators -->
+    <string name="status_ready">Ready</string>
+    <string name="status_listening">Listening…</string>
+    <string name="status_listening_dots">Listening...</string>
+    <string name="status_thinking">Thinking…</string>
+    <string name="status_speaking">Speaking…</string>
+    <string name="status_wake_armed">Hey RADHA Active</string>
+    <string name="status_error">Attention Needed</string>
+
+    <!-- Actions & Accessibility -->
+    <string name="cd_menu_button">Open assistant menu</string>
+    <string name="cd_voice_focus_toggle">Toggle voice focus mode</string>
+    <string name="cd_end_action">End call or stop assistant</string>
+    <string name="dock_settings">Settings</string>
+    <string name="dock_end">End</string>
+    <string name="menu_hub_title">RADHA Hub</string>
+    <string name="cd_call_assistant_button">Open call assistant settings</string>
+    <string name="cd_history_button">Open chat history</string>
+    <string name="cd_new_chat_button">Start new conversation</string>
+    <string name="cd_clear_chat_button">Clear current chat</string>
+    <string name="cd_settings_button">Open settings</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_mic_start">Start voice input</string>
+    <string name="cd_mic_stop">Stop voice input</string>
+    <string name="cd_speak_message">Speak message aloud</string>
+    <string name="cd_stop_speaking">Stop speaking</string>
+    <string name="cd_retry">Retry</string>
+    <string name="cd_dismiss">Dismiss</string>
+    <string name="cd_delete_session">Delete conversation</string>
+
+    <!-- Input & Prompts -->
+    <string name="input_placeholder">Ask RADHA in Hindi or English…</string>
+    <string name="listening_hint">Speak now in Hindi or English…</string>
+    <string name="tap_orb_hint">Tap RADHA or say \"Hey RADHA\"</string>
+
+    <!-- Clear Chat Dialog -->
+    <string name="clear_chat_title">Clear Conversation?</string>
+    <string name="clear_chat_message">This will clear the current conversation messages. You can also start a new chat to keep past sessions in history.</string>
+    <string name="clear_chat_confirm">Clear</string>
+    <string name="cancel">Cancel</string>
+
+    <!-- History Sheet -->
+    <string name="history_title">Saved Conversations</string>
+    <string name="history_empty_title">No Saved Conversations Yet</string>
+    <string name="history_empty_subtitle">Your chats with RADHA are automatically saved on this device.</string>
+    <string name="history_new_chat">New Chat</string>
+    <string name="history_active_badge">Active</string>
+
+    <!-- Settings Sheet -->
+    <string name="settings_title">RADHA Settings</string>
+    <string name="settings_profile_title">Assistant &amp; Owner Profile</string>
+    <string name="settings_owner_label">Owner Name</string>
+    <string name="settings_wake_title">Phase 2 • Hey RADHA Wake</string>
+    <string name="settings_wake_label">Enable \"Hey RADHA\" Wake Word</string>
+    <string name="settings_wake_desc">Hands-free listening for \"Hey RADHA\" or \"हे राधा\" to activate RADHA automatically</string>
+    <string name="settings_language_title">Voice &amp; Conversation Language</string>
+    <string name="settings_voice_output_title">Voice Output (महिला, प्राकृतिक)</string>
+    <string name="settings_human_ai_voice_label">Human-Like AI Voice (प्राकृतिक और प्यारी आवाज़)</string>
+    <string name="settings_human_ai_voice_desc">Uses warm, expressive human voice synthesis with instant offline fallback</string>
+    <string name="settings_voice_persona_label">Voice Tone &amp; Style</string>
+    <string name="settings_female_voice_label">Natural Female Voice Priority</string>
+    <string name="settings_female_voice_desc">Automatically picks the clearest natural female Hindi/English voice on your phone</string>
+    <string name="settings_auto_speak_label">Auto-speak RADHA\'s replies</string>
+    <string name="settings_auto_speak_desc">Automatically read AI responses aloud in Hindi or English</string>
+    <string name="settings_speech_rate_label">Speech Speed</string>
+    <string name="settings_speech_pitch_label">Voice Pitch</string>
+    <string name="settings_storage_title">Local Storage &amp; Privacy</string>
+    <string name="settings_clear_all_history">Delete All Local History</string>
+    <string name="settings_clear_all_confirm_title">Delete All History?</string>
+    <string name="settings_clear_all_confirm_msg">All locally saved conversations will be permanently removed from this device.</string>
+    <string name="settings_delete_all">Delete All</string>
+
+    <!-- Call Assistant -->
+    <string name="call_assist_title">Call Assistant</string>
+    <string name="call_assist_enable_label">Enable Call Assistant</string>
+    <string name="call_assist_enable_desc">Requires Phone, Answer Calls, Microphone, and Notification permissions</string>
+    <string name="call_assist_permissions_title">Required Permissions</string>
+    <string name="call_assist_grant_permissions">Grant Required Permissions</string>
+    <string name="call_assist_all_granted">All required call permissions granted</string>
+    <string name="call_assist_role_button">Set Call Screening Role (Optional)</string>
+    <string name="call_assist_role_granted">Call Screening Role Active</string>
+    <string name="call_assist_mode_title">Call Permission (कॉल अनुमति)</string>
+    <string name="call_assist_delay_label">Auto-Answer Delay</string>
+    <string name="call_assist_speaker_label">Use Speakerphone During Call</string>
+    <string name="call_assist_speaker_desc">Routes call audio to speaker so the caller hears \"मैं RADHA बोल रही हूँ\"</string>
+    <string name="call_assist_greeting_label">Call Introduction (कॉल परिचय)</string>
+    <string name="call_assist_reset_greeting">Reset Default</string>
+    <string name="call_assist_platform_note">Note: Android does not let third-party apps inject TTS directly into a private cellular audio line. RADHA uses Speakerphone when answering so the caller can hear her, and saves the call conversation &amp; summary locally.</string>
+    <string name="call_incoming_title">Incoming Call • Asking Ashish</string>
+    <string name="call_answer_with_radha">Answer with RADHA</string>
+    <string name="call_ignore_prompt">Ignore</string>
+    <string name="call_active_title">RADHA Call Assistant Active</string>
+    <string name="call_manual_takeover">Take Over</string>
+    <string name="call_end_call">End Call</string>
+    <string name="call_summary_title">Call Summary</string>
+    <string name="call_summary_empty_title">No Call Summaries Yet</string>
+    <string name="call_summary_empty_subtitle">When RADHA answers a call for Ashish, a concise AI summary and follow-up will appear here.</string>
+    <string name="call_notif_channel_prompt">Incoming Call Prompts</string>
+    <string name="call_notif_channel_active">Active Call Assistant</string>
+    <string name="wake_notif_channel">Hey RADHA Wake Word</string>
+    <string name="wake_pause_action">Pause Wake</string>
+
+    <!-- Personal Memory -->
+    <string name="memory_title">Personal Memory</string>
+    <string name="memory_subtitle">Facts, contacts, and preferences RADHA remembers for Ashish</string>
+    <string name="memory_add_hint">e.g. Mom\'s birthday is 15 August, or I prefer black coffee</string>
+    <string name="memory_empty_title">No Personal Memories Saved</string>
+    <string name="memory_empty_subtitle">Say \"Remember that…\" or add important notes here so RADHA recalls them automatically.</string>
+
+    <!-- Android App Control -->
+    <string name="app_control_title">Android App Control</string>
+    <string name="app_control_subtitle">Control apps, alarms, dialer, and system settings using voice or quick taps</string>
+
+    <!-- Errors & Permissions -->
+    <string name="error_mic_permission_denied">Microphone permission is required for voice input and Hey RADHA wake word.</string>
+    <string name="error_call_permissions_denied">Phone, Answer Calls, and Microphone permissions are required to enable Call Assistant.</string>
+</resources>

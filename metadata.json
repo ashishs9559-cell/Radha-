@@ -1,0 +1,6 @@
+{
+  "name": "Radha AI",
+  "description": "Personal AI assistant supporting Hindi and English voice and text conversations with local history.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
