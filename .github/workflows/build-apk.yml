@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build Android APK
+    name: Build Android Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -43,17 +43,27 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
-      - name: Prepare debug keystore
+      - name: Prepare release signing keystore
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v -keystore debug.keystore \
-                -storepass android -alias androiddebugkey -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
+          KEYSTORE_FILE="${{ runner.temp }}/upload-key.jks"
+          if [ -n "$UPLOAD_KEYSTORE_BASE64" ]; then
+            printf '%s' "$UPLOAD_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            PASS="RadhaReleaseKey2026"
+            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
+              -storepass "$PASS" -alias upload -keypass "$PASS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=RADHA AI,O=Android,C=IN"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
           fi
 
       - name: Set up Gradle 9.3.1
@@ -61,11 +71,11 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon
+      - name: Build Release APK (reCAPTCHA App Check enabled)
+        run: gradle :app:assembleRelease --no-daemon
 
       - name: Prepare RADHA-AI.apk
-        run: cp app/build/outputs/apk/debug/app-debug.apk RADHA-AI.apk
+        run: cp app/build/outputs/apk/release/app-release.apk RADHA-AI.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -80,6 +90,6 @@ jobs:
         with:
           tag_name: latest-apk
           name: RADHA AI Latest APK
-          body: Download `RADHA-AI.apk` directly below and install it on your Android phone.
+          body: Download `RADHA-AI.apk` (Release build with reCAPTCHA App Check). If upgrading from an older Debug APK, uninstall the old app before installing this APK.
           files: RADHA-AI.apk
           make_latest: true

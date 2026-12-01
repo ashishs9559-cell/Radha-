@@ -246,6 +246,16 @@ class FirebaseRadhaAiService : RadhaAiService {
                 }
                 throw IllegalStateException(initMessage, root)
             }
+            if (rootMsg.contains("App Check", ignoreCase = true) ||
+                rootMsg.contains("AppCheck", ignoreCase = true)
+            ) {
+                val appCheckMsg = if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                    "Firebase App Check verification failed (${rootMsg}). Use the Release APK (reCAPTCHA App Check) on a physical phone."
+                } else {
+                    "Firebase App Check टोकन अमान्य है (${rootMsg})। फोन पर चलाने के लिए Release APK इंस्टॉल करें (Debug APK में फोन का टोकन रजिस्टर नहीं होता)।"
+                }
+                throw IllegalStateException(appCheckMsg, root)
+            }
             if (AiRetryPolicy.isTransientHighDemandError(root)) {
                 val friendlyMessage = if (preferredLanguage == AssistantLanguage.ENGLISH) {
                     "AI servers are experiencing heavy traffic right now. Please wait a few seconds and tap Retry."

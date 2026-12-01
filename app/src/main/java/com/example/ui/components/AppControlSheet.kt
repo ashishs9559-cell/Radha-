@@ -20,8 +20,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Map
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
@@ -120,7 +120,7 @@ fun AppControlBottomSheet(
                         "youtube" -> Icons.Filled.PlayCircle
                         "maps" -> Icons.Filled.Map
                         "timer_5m" -> Icons.Filled.Timer
-                        else -> Icons.Filled.OpenInNew
+                        else -> Icons.AutoMirrored.Filled.OpenInNew
                     }
                     Surface(
                         shape = RoundedCornerShape(16.dp),
