@@ -5,7 +5,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import com.example.data.AssistantLanguage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,6 +24,7 @@ class WakeWordService : Service() {
         if (intent?.action == CallNotificationHelper.ACTION_PAUSE_WAKE_WORD) {
             serviceScope.launch {
                 RadhaAppGraph.settingsRepository.setWakeWordEnabled(false)
+                RadhaAppGraph.backgroundVoiceCoordinator.dismissOverlayAndResumeWake()
                 RadhaAppGraph.wakeWordManager.stop()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -43,6 +43,8 @@ class WakeWordService : Service() {
             startForeground(CallNotificationHelper.NOTIFICATION_ID_WAKE, notification)
         }
 
+        RadhaAppGraph.backgroundVoiceCoordinator.startCollecting()
+
         serviceScope.launch {
             val settings = RadhaAppGraph.settingsRepository.settings.first()
             if (settings.wakeWordEnabled) {
@@ -57,6 +59,7 @@ class WakeWordService : Service() {
     }
 
     override fun onDestroy() {
+        RadhaAppGraph.backgroundVoiceCoordinator.shutdown()
         RadhaAppGraph.wakeWordManager.stop()
         serviceScope.cancel()
         super.onDestroy()

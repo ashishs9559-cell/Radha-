@@ -209,7 +209,7 @@ object CallNotificationHelper {
         return NotificationCompat.Builder(context, CHANNEL_WAKE_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(context.getString(R.string.status_wake_armed))
-            .setContentText("Listening for \"Hey RADHA\" • Phase 2 Wake")
+            .setContentText("Say \"Hey RADHA\" on Home Screen • Tap to open")
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setContentIntent(openAppIntent)

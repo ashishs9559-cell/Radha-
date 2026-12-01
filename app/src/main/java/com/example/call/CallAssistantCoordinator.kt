@@ -6,7 +6,9 @@ import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.telecom.TelecomManager
@@ -24,6 +26,7 @@ import com.example.data.LiveCallState
 import com.example.data.MemoryRepository
 import com.example.data.RadhaDefaults
 import com.example.data.SettingsRepository
+import com.example.security.SecurityConfirmationGuard
 import com.example.voice.TextToSpeechManager
 import com.example.voice.VoiceInputManager
 import com.example.voice.WakeWordManager
@@ -60,13 +63,17 @@ class CallAssistantCoordinator(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var countdownJob: Job? = null
+    private var voiceApprovalJob: Job? = null
     private var activeCallJob: Job? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
 
     private var activeSessionId: Long? = null
     private var activeCallerLabel: String = "Incoming Caller"
     private var activeOwnerName: String = RadhaDefaults.DEFAULT_OWNER_NAME
     private var activeCallStartMillis: Long = 0L
     private var summarySavedForCurrentCall: Boolean = false
+    @Volatile
+    private var isCallCurrentlyOffhook: Boolean = false
 
     private val _liveCallState = MutableStateFlow(LiveCallState())
     val liveCallState: StateFlow<LiveCallState> = _liveCallState.asStateFlow()
@@ -129,13 +136,17 @@ class CallAssistantCoordinator(
 
             val callerLabel = callerHint?.takeIf { it.isNotBlank() } ?: "Incoming Caller"
             countdownJob?.cancel()
+            voiceApprovalJob?.cancel()
+            isCallCurrentlyOffhook = false
 
             if (settings.callApprovalMode == CallApprovalMode.AUTO_AFTER_DELAY) {
                 val initialSeconds = settings.callAutoAnswerDelaySec
                 _liveCallState.value = LiveCallState(
                     phase = LiveCallPhase.RINGING_AWAITING_PERMISSION,
                     callerLabel = callerLabel,
-                    countdownSeconds = initialSeconds
+                    countdownSeconds = initialSeconds,
+                    isPhoneCallOffhook = false,
+                    canResumeInActiveCall = false
                 )
                 CallNotificationHelper.showIncomingCallPrompt(context, callerLabel, initialSeconds)
 
@@ -153,15 +164,92 @@ class CallAssistantCoordinator(
                 _liveCallState.value = LiveCallState(
                     phase = LiveCallPhase.RINGING_AWAITING_PERMISSION,
                     callerLabel = callerLabel,
-                    countdownSeconds = null
+                    countdownSeconds = null,
+                    isPhoneCallOffhook = false,
+                    canResumeInActiveCall = false
                 )
                 CallNotificationHelper.showIncomingCallPrompt(context, callerLabel, null)
+                promptUserVerballyForCallApproval(callerLabel, settings)
+            }
+        }
+    }
+
+    private fun promptUserVerballyForCallApproval(
+        callerLabel: String,
+        settings: com.example.data.UserSettings
+    ) {
+        voiceApprovalJob = scope.launch {
+            try {
+                wakeWordManager?.pauseTemporarily()
+                val owner = settings.ownerName.ifBlank { RadhaDefaults.DEFAULT_OWNER_NAME }
+                val promptSpeech = if (settings.language == AssistantLanguage.ENGLISH) {
+                    "$owner, incoming call from $callerLabel. Should I answer?"
+                } else {
+                    "$owner जी, $callerLabel का कॉल आ रहा है। क्या मैं कॉल उठाऊँ?"
+                }
+                ttsManager.speakAndAwait(
+                    text = promptSpeech,
+                    preferredLanguage = settings.language,
+                    femalePreferred = settings.femaleVoicePreferred,
+                    speechRate = settings.speechRate,
+                    speechPitch = settings.speechPitch,
+                    humanAiVoice = settings.humanAiVoiceEnabled,
+                    voicePersona = settings.voicePersona
+                )
+                if (!_liveCallState.value.isRingingPrompt) return@launch
+
+                val authResult = voiceInputManager.listenOnce(
+                    language = settings.language,
+                    timeoutMs = 5_000L
+                ).getOrNull()?.trim().orEmpty()
+
+                if (!_liveCallState.value.isRingingPrompt || authResult.isBlank()) return@launch
+
+                val lower = authResult.lowercase()
+                val approveCall = SecurityConfirmationGuard.isVoiceConfirmationAffirmative(authResult) ||
+                    lower.contains("uthao") ||
+                    lower.contains("answer") ||
+                    lower.contains("pick")
+                val rejectCall = SecurityConfirmationGuard.isVoiceConfirmationNegative(authResult) ||
+                    lower.contains("ignore") ||
+                    lower.contains("mat uthao")
+
+                if (approveCall && !rejectCall) {
+                    approveAndStartCallAssistant()
+                } else if (rejectCall) {
+                    dismissIncomingPrompt()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Voice call authorization prompt skipped: ${e.localizedMessage}")
+            }
+        }
+    }
+
+    fun onPhoneCallOffhook() {
+        isCallCurrentlyOffhook = true
+        countdownJob?.cancel()
+        voiceApprovalJob?.cancel()
+        _liveCallState.update { state ->
+            if (state.phase == LiveCallPhase.RINGING_AWAITING_PERMISSION) {
+                state.copy(
+                    phase = LiveCallPhase.IDLE,
+                    countdownSeconds = null,
+                    isPhoneCallOffhook = true,
+                    canResumeInActiveCall = true
+                )
+            } else {
+                state.copy(isPhoneCallOffhook = true)
             }
         }
     }
 
     fun approveAndStartCallAssistant() {
         countdownJob?.cancel()
+        voiceApprovalJob?.cancel()
+        voiceInputManager.stopListening()
+        ttsManager.stop()
         CallNotificationHelper.dismissIncomingPrompt(context)
 
         val intent = Intent(context, ActiveCallAssistantService::class.java).apply {
@@ -170,11 +258,22 @@ class CallAssistantCoordinator(
         ContextCompat.startForegroundService(context, intent)
     }
 
+    fun resumeCallAssistantOnActiveCall() {
+        if (!isCallCurrentlyOffhook || activeCallJob?.isActive == true) return
+        val intent = Intent(context, ActiveCallAssistantService::class.java).apply {
+            action = CallNotificationHelper.ACTION_ANSWER_WITH_RADHA
+        }
+        ContextCompat.startForegroundService(context, intent)
+    }
+
     fun dismissIncomingPrompt() {
         countdownJob?.cancel()
+        voiceApprovalJob?.cancel()
+        voiceInputManager.stopListening()
+        ttsManager.stop()
         CallNotificationHelper.dismissIncomingPrompt(context)
         if (_liveCallState.value.isRingingPrompt) {
-            _liveCallState.value = LiveCallState()
+            _liveCallState.value = LiveCallState(isPhoneCallOffhook = isCallCurrentlyOffhook)
         }
     }
 
@@ -183,13 +282,15 @@ class CallAssistantCoordinator(
         if (activeCallJob?.isActive == true) return
 
         countdownJob?.cancel()
+        voiceApprovalJob?.cancel()
         CallNotificationHelper.dismissIncomingPrompt(context)
 
         activeCallJob = scope.launch {
             val settings = settingsRepository.settings.first()
-            val callerLabel = _liveCallState.value.callerLabel.ifBlank { "Incoming Caller" }
+            val callerLabel = _liveCallState.value.callerLabel.ifBlank { activeCallerLabel.ifBlank { "Incoming Caller" } }
             val shouldResumeWake = settings.wakeWordEnabled
             val wakeLanguage = settings.language
+            val resumingExistingCall = isCallCurrentlyOffhook
 
             activeCallerLabel = callerLabel
             activeOwnerName = settings.ownerName
@@ -199,31 +300,42 @@ class CallAssistantCoordinator(
             // Pause hands-free wake word while answering and assisting on the call
             wakeWordManager?.pauseTemporarily()
 
-            // 1. Answer the ringing call via TelecomManager with explicit user permission check
-            val answered = tryAcceptRingingCall()
-            if (!answered) {
-                _liveCallState.update {
-                    it.copy(
-                        phase = LiveCallPhase.ERROR,
-                        errorMessage = "Could not answer the call automatically (missing permission or call already ended)."
-                    )
+            if (!resumingExistingCall) {
+                // 1. Answer the ringing call via TelecomManager with explicit user permission check
+                val answered = tryAcceptRingingCall()
+                if (!answered) {
+                    _liveCallState.update {
+                        it.copy(
+                            phase = LiveCallPhase.ERROR,
+                            errorMessage = "Could not answer the call automatically (missing permission or call already ended)."
+                        )
+                    }
+                    delay(2_000L)
+                    cleanupAudioAndReset(resumeWake = shouldResumeWake, language = wakeLanguage)
+                    onFinished()
+                    return@launch
                 }
-                delay(2_000L)
-                cleanupAudioAndReset(resumeWake = shouldResumeWake, language = wakeLanguage)
-                onFinished()
-                return@launch
+                isCallCurrentlyOffhook = true
+                // Give telecom audio route a brief moment to settle after off-hook transition
+                delay(850L)
             }
 
-            // Give telecom audio route a brief moment to settle after off-hook transition
-            delay(850L)
-
+            requestCallAudioFocus()
             if (settings.callUseSpeakerphone) {
                 setSpeakerphoneEnabled(true)
             }
 
-            // 2. Create a local Room session for this call so Ashish can review everything later
-            val greeting = settings.callGreeting
-            val sessionId = chatRepository.createCallSession(callerLabel, greeting)
+            // 2. Create or reuse local Room session for this call so Ashish can review everything later
+            val greeting = if (resumingExistingCall) {
+                "जी, मैं RADHA दोबारा सहायता के लिए जुड़ गई हूँ। बताइए?"
+            } else {
+                settings.callGreeting
+            }
+            val sessionId = if (resumingExistingCall && activeSessionId != null) {
+                activeSessionId!!.also { chatRepository.addAssistantMessage(it, greeting) }
+            } else {
+                chatRepository.createCallSession(callerLabel, greeting)
+            }
             activeSessionId = sessionId
             val memoriesSnapshot = memoryRepository?.getRecentMemories(8).orEmpty()
             var outcomeLabel = "Completed by RADHA"
@@ -236,7 +348,9 @@ class CallAssistantCoordinator(
                         lastRadhaReply = greeting,
                         activeCallSessionId = sessionId,
                         latestSummary = null,
-                        errorMessage = null
+                        errorMessage = null,
+                        isPhoneCallOffhook = true,
+                        canResumeInActiveCall = false
                     )
                 }
                 CallNotificationHelper.updateActiveCallNotification(
@@ -375,13 +489,14 @@ class CallAssistantCoordinator(
     }
 
     /**
-     * Manual Takeover: Stops RADHA's mic & TTS and restores standard phone audio
-     * while keeping the phone call connected so Ashish can speak directly.
+     * Manual Takeover: Stops RADHA's speech/mic immediately, releases speakerphone & audio focus,
+     * and returns full voice control to the user while allowing resume if the call remains offhook.
      */
     fun takeOverCallManually() {
         stopCallAndSummarize(
-            outcome = "Manual Takeover (${activeOwnerName} took over)",
-            disconnectPhoneCall = false
+            outcome = "Manual Takeover ($activeOwnerName took over)",
+            disconnectPhoneCall = false,
+            keepResumeAvailable = isCallCurrentlyOffhook
         )
     }
 
@@ -391,20 +506,28 @@ class CallAssistantCoordinator(
      */
     @SuppressLint("MissingPermission")
     fun endCallAndStopAssistant() {
+        isCallCurrentlyOffhook = false
         stopCallAndSummarize(
             outcome = "Ended by $activeOwnerName",
-            disconnectPhoneCall = true
+            disconnectPhoneCall = true,
+            keepResumeAvailable = false
         )
     }
 
     fun onPhoneCallEnded() {
+        isCallCurrentlyOffhook = false
         if (_liveCallState.value.isRingingPrompt) {
             dismissIncomingPrompt()
         } else if (_liveCallState.value.isCallConversationActive) {
             stopCallAndSummarize(
                 outcome = "Caller Hung Up",
-                disconnectPhoneCall = false
+                disconnectPhoneCall = false,
+                keepResumeAvailable = false
             )
+        } else {
+            _liveCallState.update {
+                it.copy(isPhoneCallOffhook = false, canResumeInActiveCall = false)
+            }
         }
     }
 
@@ -413,19 +536,25 @@ class CallAssistantCoordinator(
     }
 
     fun dismissCallSummary() {
-        if (_liveCallState.value.isSummaryVisible) {
-            _liveCallState.value = LiveCallState()
+        if (_liveCallState.value.isSummaryVisible || _liveCallState.value.canResumeInActiveCall) {
+            _liveCallState.value = LiveCallState(isPhoneCallOffhook = isCallCurrentlyOffhook)
         }
     }
 
-    private fun stopCallAndSummarize(outcome: String, disconnectPhoneCall: Boolean) {
+    private fun stopCallAndSummarize(
+        outcome: String,
+        disconnectPhoneCall: Boolean,
+        keepResumeAvailable: Boolean
+    ) {
         countdownJob?.cancel()
+        voiceApprovalJob?.cancel()
         activeCallJob?.cancel()
         CallNotificationHelper.dismissIncomingPrompt(context)
 
         voiceInputManager.stopListening()
         ttsManager.stop()
         setSpeakerphoneEnabled(false)
+        abandonCallAudioFocus()
 
         if (disconnectPhoneCall) {
             tryEndCall()
@@ -441,9 +570,10 @@ class CallAssistantCoordinator(
                 _liveCallState.value.latestSummary
             }
             cleanupAudioAndReset(
-                resumeWake = settings.wakeWordEnabled,
+                resumeWake = settings.wakeWordEnabled && !keepResumeAvailable,
                 language = settings.language,
-                summary = summary
+                summary = summary,
+                keepResumeAvailable = keepResumeAvailable
             )
         }
     }
@@ -485,20 +615,27 @@ class CallAssistantCoordinator(
     private fun cleanupAudioAndReset(
         resumeWake: Boolean = false,
         language: AssistantLanguage = AssistantLanguage.AUTO,
-        summary: CallSummary? = null
+        summary: CallSummary? = null,
+        keepResumeAvailable: Boolean = false
     ) {
         voiceInputManager.stopListening()
         ttsManager.stop()
         setSpeakerphoneEnabled(false)
+        abandonCallAudioFocus()
         _liveCallState.value = if (summary != null) {
             LiveCallState(
                 phase = LiveCallPhase.SUMMARY_READY,
                 callerLabel = summary.callerLabel,
                 activeCallSessionId = summary.sessionId,
-                latestSummary = summary
+                latestSummary = summary,
+                isPhoneCallOffhook = isCallCurrentlyOffhook,
+                canResumeInActiveCall = keepResumeAvailable && isCallCurrentlyOffhook
             )
         } else {
-            LiveCallState()
+            LiveCallState(
+                isPhoneCallOffhook = isCallCurrentlyOffhook,
+                canResumeInActiveCall = keepResumeAvailable && isCallCurrentlyOffhook
+            )
         }
         if (resumeWake) {
             wakeWordManager?.resumeIfArmed(language)
@@ -544,9 +681,60 @@ class CallAssistantCoordinator(
         }
     }
 
+    private fun requestCallAudioFocus() {
+        try {
+            val audioManager = context.getSystemService(AudioManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener { change ->
+                        if (change == AudioManager.AUDIOFOCUS_LOSS) {
+                            voiceInputManager.stopListening()
+                            ttsManager.stop()
+                        }
+                    }
+                    .build()
+                audioFocusRequest = req
+                audioManager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_VOICE_CALL,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to request call audio focus", e)
+        }
+    }
+
+    private fun abandonCallAudioFocus() {
+        try {
+            val audioManager = context.getSystemService(AudioManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(null)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun setSpeakerphoneEnabled(enabled: Boolean) {
         try {
             val audioManager = context.getSystemService(AudioManager::class.java) ?: return
+            if (enabled) {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            } else {
+                audioManager.mode = AudioManager.MODE_NORMAL
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (enabled) {
                     val speaker = audioManager.availableCommunicationDevices.firstOrNull {

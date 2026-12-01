@@ -30,6 +30,7 @@ class IncomingCallReceiver : BroadcastReceiver() {
             TelephonyManager.EXTRA_STATE_OFFHOOK -> {
                 // User answered manually or Radha answered: dismiss ringing prompt if still shown
                 CallNotificationHelper.dismissIncomingPrompt(context)
+                coordinator.onPhoneCallOffhook()
             }
             TelephonyManager.EXTRA_STATE_IDLE -> {
                 Log.d(TAG, "Phone state IDLE")

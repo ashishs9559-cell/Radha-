@@ -10,7 +10,7 @@
     <!-- Status indicators -->
     <string name="status_ready">Ready</string>
     <string name="status_listening">Listening…</string>
-    <string name="status_listening_dots">Listening...</string>
+    <string name="status_listening_dots">Listening…</string>
     <string name="status_thinking">Thinking…</string>
     <string name="status_speaking">Speaking…</string>
     <string name="status_wake_armed">Hey RADHA Active</string>
@@ -24,8 +24,6 @@
     <string name="dock_end">End</string>
     <string name="menu_hub_title">RADHA Hub</string>
     <string name="cd_call_assistant_button">Open call assistant settings</string>
-    <string name="cd_history_button">Open chat history</string>
-    <string name="cd_new_chat_button">Start new conversation</string>
     <string name="cd_clear_chat_button">Clear current chat</string>
     <string name="cd_settings_button">Open settings</string>
     <string name="cd_send_message">Send message</string>
@@ -123,4 +121,45 @@
     <!-- Errors & Permissions -->
     <string name="error_mic_permission_denied">Microphone permission is required for voice input and Hey RADHA wake word.</string>
     <string name="error_call_permissions_denied">Phone, Answer Calls, and Microphone permissions are required to enable Call Assistant.</string>
+
+    <!-- Home Screen Floating Overlay -->
+    <string name="overlay_greeting_display">Ji, boliye. Main sun rahi hoon.</string>
+    <string name="overlay_greeting_spoken">जी, बोलिए। मैं सुन रही हूँ।</string>
+    <string name="overlay_open_app_spoken">जी, राधा ऐप खोल रही हूँ।</string>
+    <string name="overlay_permission_title">Floating Home Screen Overlay</string>
+    <string name="overlay_permission_granted">Overlay Active (Home Screen ready)</string>
+    <string name="overlay_permission_needed">Overlay Permission Needed</string>
+    <string name="overlay_grant_button">Allow Overlay</string>
+    <string name="overlay_dialog_title">Enable Home Screen Voice Overlay</string>
+    <string name="overlay_dialog_message">To show RADHA\'s 3D floating voice avatar on your Home Screen without opening the full app, please allow \"Display over other apps\" for Radha AI.</string>
+    <string name="overlay_dialog_confirm">Grant Permission</string>
+    <string name="overlay_dialog_later">Later</string>
+    <string name="battery_opt_title">Background Battery Mode</string>
+    <string name="battery_opt_unrestricted">Unrestricted (Best for \"Hey RADHA\")</string>
+    <string name="battery_opt_restricted">Optimized (May pause wake word in background)</string>
+    <string name="battery_opt_button">Battery Settings</string>
+    <string name="cd_overlay_avatar">RADHA floating voice avatar. Tap to open RADHA app, drag to move.</string>
+    <string name="cd_overlay_minimize">Minimize floating RADHA</string>
+    <string name="cd_overlay_expand">Expand floating RADHA</string>
+    <string name="cd_overlay_close">Close floating RADHA</string>
+    <string name="cd_overlay_mic">Speak to RADHA</string>
+
+    <!-- Accessibility Screen Control -->
+    <string name="accessibility_service_label">RADHA AI Screen Control</string>
+    <string name="accessibility_service_description">Allows RADHA to read the current screen, scroll, type into search fields, and tap UI buttons only when you give a voice or chat command. Never touches permission dialogs, lock screens, or payment PINs.</string>
+    <string name="accessibility_permission_title">AI Screen Control (Accessibility)</string>
+    <string name="accessibility_permission_active">Accessibility Service Active</string>
+    <string name="accessibility_permission_inactive">Accessibility Service Inactive</string>
+    <string name="accessibility_open_settings">Accessibility Settings</string>
+
+    <!-- Security Confirmation Guard -->
+    <string name="security_confirm_title">Security Confirmation Required</string>
+    <string name="security_confirm_proceed">Confirm &amp; Proceed</string>
+    <string name="security_confirm_cancel">Cancel</string>
+    <string name="security_voice_prompt">सुरक्षा जांच: यह एक संवेदनशील कार्य है। क्या आप इसे आगे बढ़ाने की अनुमति देते हैं? हाँ या नहीं बोलें।</string>
+    <string name="security_action_cancelled">सुरक्षा के लिए यह कार्य रद्द कर दिया गया है।</string>
+
+    <!-- Call Assistant Resume -->
+    <string name="call_resume_assist">Resume RADHA</string>
+    <string name="call_takeover_active_subtitle">Manual control active — user is speaking directly on the call</string>
 </resources>

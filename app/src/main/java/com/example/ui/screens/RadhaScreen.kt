@@ -2,10 +2,13 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.app.role.RoleManager
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.net.toUri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -98,10 +101,48 @@ fun RadhaScreen(
     var showMemorySheet by rememberSaveable { mutableStateOf(false) }
     var showAppControlSheet by rememberSaveable { mutableStateOf(false) }
     var showHubMenuSheet by rememberSaveable { mutableStateOf(false) }
+    var showOverlayPermissionDialog by rememberSaveable { mutableStateOf(false) }
     var isVoiceFocusMode by rememberSaveable { mutableStateOf(false) }
 
     val micPermissionDeniedMsg = stringResource(R.string.error_mic_permission_denied)
     val callPermissionsDeniedMsg = stringResource(R.string.error_call_permissions_denied)
+
+    val openOverlaySettings = remember(context) {
+        {
+            val overlayIntent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                "package:${context.packageName}".toUri()
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(overlayIntent)
+            } catch (_: Exception) {
+                val fallback = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    "package:${context.packageName}".toUri()
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                context.startActivity(fallback)
+            }
+        }
+    }
+
+    val openBatterySettings = remember(context) {
+        {
+            val batteryIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(batteryIntent)
+            } catch (_: Exception) {
+                val fallback = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    "package:${context.packageName}".toUri()
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                context.startActivity(fallback)
+            }
+        }
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -132,6 +173,9 @@ fun RadhaScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (micGranted) {
             viewModel.setWakeWordEnabled(context, true)
+            if (!Settings.canDrawOverlays(context)) {
+                showOverlayPermissionDialog = true
+            }
         } else {
             viewModel.setWakeWordEnabled(context, false)
             viewModel.reportError(micPermissionDeniedMsg)
@@ -183,6 +227,9 @@ fun RadhaScreen(
 
                 if (micGranted && notifGranted) {
                     viewModel.setWakeWordEnabled(context, true)
+                    if (!Settings.canDrawOverlays(context)) {
+                        showOverlayPermissionDialog = true
+                    }
                 } else {
                     val perms = buildList {
                         add(Manifest.permission.RECORD_AUDIO)
@@ -347,6 +394,7 @@ fun RadhaScreen(
                         onIgnorePrompt = viewModel::dismissIncomingCallPrompt,
                         onManualTakeover = viewModel::takeOverCallManually,
                         onEndCall = viewModel::endCallAndStopAssistant,
+                        onResumeCallAssistant = viewModel::resumeCallAssistant,
                         onOpenCallTranscript = viewModel::openCallTranscript,
                         onDismissSummary = viewModel::dismissCallSummary
                     )
@@ -519,6 +567,9 @@ fun RadhaScreen(
     if (showAppControlSheet) {
         AppControlBottomSheet(
             quickActions = uiState.quickAppActions,
+            connectedApps = uiState.connectedAppStatuses,
+            isAccessibilityEnabled = uiState.isAccessibilityServiceEnabled,
+            onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
             onExecuteAction = viewModel::executeAppCommand,
             onRunVoiceExample = { example -> viewModel.sendMessage(example) },
             onDismiss = { showAppControlSheet = false }
@@ -544,8 +595,14 @@ fun RadhaScreen(
             settings = uiState.settings,
             activeVoiceLabel = uiState.activeVoiceLabel,
             isWakeWordListening = uiState.isWakeWordListening,
+            hasOverlayPermission = uiState.hasOverlayPermission,
+            isIgnoringBatteryOptimizations = uiState.isIgnoringBatteryOptimizations,
+            isAccessibilityEnabled = uiState.isAccessibilityServiceEnabled,
             onOwnerNameSave = viewModel::setOwnerName,
             onWakeWordToggle = { enabled -> toggleWakeWord(enabled) },
+            onOpenOverlaySettings = openOverlaySettings,
+            onOpenBatterySettings = openBatterySettings,
+            onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
             onLanguageChange = viewModel::setLanguage,
             onHumanAiVoiceChange = viewModel::setHumanAiVoiceEnabled,
             onVoicePersonaChange = viewModel::setVoicePersona,
@@ -555,6 +612,33 @@ fun RadhaScreen(
             onSpeechPitchChange = viewModel::setSpeechPitch,
             onDeleteAllHistory = viewModel::deleteAllHistory,
             onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    if (showOverlayPermissionDialog) {
+        AlertDialog(
+            onDismissRequest = { showOverlayPermissionDialog = false },
+            containerColor = DeepNavy,
+            titleContentColor = StarlightWhite,
+            textContentColor = SoftSlate,
+            title = { Text(stringResource(R.string.overlay_dialog_title)) },
+            text = { Text(stringResource(R.string.overlay_dialog_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showOverlayPermissionDialog = false
+                        openOverlaySettings()
+                    },
+                    modifier = Modifier.testTag("confirm_overlay_permission_button")
+                ) {
+                    Text(stringResource(R.string.overlay_dialog_confirm), color = ElectricCyan)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOverlayPermissionDialog = false }) {
+                    Text(stringResource(R.string.overlay_dialog_later), color = SoftSlate)
+                }
+            }
         )
     }
 
@@ -574,6 +658,34 @@ fun RadhaScreen(
             onAppControlClick = { showAppControlSheet = true },
             onSettingsClick = { showSettingsSheet = true },
             onDismiss = { showHubMenuSheet = false }
+        )
+    }
+
+    val pendingSecurity = uiState.pendingSecurityConfirmation
+    if (pendingSecurity != null) {
+        AlertDialog(
+            onDismissRequest = { viewModel.cancelPendingSecurityAction() },
+            containerColor = DeepNavy,
+            titleContentColor = StarlightWhite,
+            textContentColor = SoftSlate,
+            title = { Text(stringResource(R.string.security_confirm_title)) },
+            text = { Text(pendingSecurity.actionSummary) },
+            confirmButton = {
+                TextButton(
+                    onClick = { viewModel.confirmPendingSecurityAction() },
+                    modifier = Modifier.testTag("confirm_security_action_button")
+                ) {
+                    Text(stringResource(R.string.security_confirm_proceed), color = ElectricCyan)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.cancelPendingSecurityAction() },
+                    modifier = Modifier.testTag("cancel_security_action_button")
+                ) {
+                    Text(stringResource(R.string.security_confirm_cancel), color = CoralError)
+                }
+            }
         )
     }
 }

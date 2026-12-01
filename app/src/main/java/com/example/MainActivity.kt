@@ -40,7 +40,9 @@ class MainActivity : ComponentActivity() {
             memoryRepository = RadhaAppGraph.memoryRepository,
             callSummaryRepository = RadhaAppGraph.callSummaryRepository,
             appController = RadhaAppGraph.appController,
-            releaseAudioManagersOnClear = false
+            screenAutomationCoordinator = RadhaAppGraph.screenAutomationCoordinator,
+            releaseAudioManagersOnClear = false,
+            isAppForegroundFlow = RadhaAppGraph.backgroundVoiceCoordinator.isMainActivityInForeground
         )
 
         setContent {
@@ -49,5 +51,16 @@ class MainActivity : ComponentActivity() {
                 RadhaScreen(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        RadhaAppGraph.ensureInitialized(applicationContext)
+        RadhaAppGraph.backgroundVoiceCoordinator.setMainActivityForeground(true)
+    }
+
+    override fun onStop() {
+        RadhaAppGraph.backgroundVoiceCoordinator.setMainActivityForeground(false)
+        super.onStop()
     }
 }

@@ -23,6 +23,25 @@ data class CallSummaryDraft(
     val followUpAction: String
 )
 
+enum class ScreenActionType {
+    OPEN_APP,
+    CLICK_NODE,
+    CLICK_TEXT,
+    TYPE_TEXT,
+    SCROLL_DOWN,
+    SCROLL_UP,
+    BACK,
+    DONE,
+    FAIL
+}
+
+data class ScreenActionDecision(
+    val action: ScreenActionType,
+    val targetIndex: Int? = null,
+    val text: String = "",
+    val reason: String = ""
+)
+
 interface RadhaAiService {
     fun streamReply(
         history: List<ChatMessage>,
@@ -46,6 +65,17 @@ interface RadhaAiService {
         messages: List<ChatMessage>,
         ownerName: String = RadhaDefaults.DEFAULT_OWNER_NAME
     ): CallSummaryDraft
+
+    suspend fun planScreenAction(
+        goal: String,
+        currentPackage: String,
+        screenElementsSummary: String,
+        stepHistory: List<String>,
+        preferredLanguage: AssistantLanguage
+    ): ScreenActionDecision = ScreenActionDecision(
+        action = ScreenActionType.FAIL,
+        reason = "Screen planning is not configured."
+    )
 }
 
 object AiRetryPolicy {
@@ -407,6 +437,84 @@ class FirebaseRadhaAiService : RadhaAiService {
             purpose = purpose?.takeIf { it.isNotBlank() } ?: fallback.purpose,
             summaryText = summary?.takeIf { it.isNotBlank() } ?: fallback.summaryText,
             followUpAction = followUp?.takeIf { it.isNotBlank() } ?: fallback.followUpAction
+        )
+    }
+
+    override suspend fun planScreenAction(
+        goal: String,
+        currentPackage: String,
+        screenElementsSummary: String,
+        stepHistory: List<String>,
+        preferredLanguage: AssistantLanguage
+    ): ScreenActionDecision {
+        val historyText = if (stepHistory.isEmpty()) "None yet" else stepHistory.joinToString(" -> ")
+        val langNote = if (preferredLanguage == AssistantLanguage.ENGLISH) {
+            "Write REASON in clear English."
+        } else {
+            "Write REASON in natural Hindi (Devanagari) or Hinglish."
+        }
+        val prompt = """
+            You are RADHA's Android Screen Navigation Planner.
+            Given the user's goal and the currently visible Accessibility UI nodes, pick the SINGLE best next action.
+
+            USER GOAL: $goal
+            CURRENT APP PACKAGE: $currentPackage
+            STEPS ALREADY TAKEN: $historyText
+
+            VISIBLE UI NODES:
+            $screenElementsSummary
+
+            Rules:
+            - Never tap permission dialogs, passwords, OTP, or payment/checkout confirm buttons.
+            - If the desired video/song/search result is visible and clickable after searching, tap it (`CLICK_NODE`), or if it just started playing / goal is already satisfied on screen, respond `DONE`.
+            - If you need to type into a search bar and it's already editable or a Search button needs clicking first, pick `CLICK_NODE` on Search or `TYPE_TEXT` on the editable box.
+            - $langNote
+
+            Respond using EXACTLY these 4 lines (plain text, no markdown):
+            ACTION: <ONE OF: OPEN_APP | CLICK_NODE | CLICK_TEXT | TYPE_TEXT | SCROLL_DOWN | SCROLL_UP | BACK | DONE | FAIL>
+            INDEX: <integer node index if CLICK_NODE or TYPE_TEXT, else -1>
+            TEXT: <app name for OPEN_APP, query text for TYPE_TEXT, button label for CLICK_TEXT, else empty>
+            REASON: <short 1-sentence explanation for the user>
+        """.trimIndent()
+
+        return try {
+            withTimeout(15_000L) {
+                val raw = try {
+                    primaryCallModel.generateContent(prompt).text?.trim().orEmpty()
+                } catch (e: Exception) {
+                    if (AiRetryPolicy.isTransientHighDemandError(e)) {
+                        fallbackCallModel.generateContent(prompt).text?.trim().orEmpty()
+                    } else {
+                        throw e
+                    }
+                }
+                parseScreenActionDecision(raw)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Screen action planning failed", e)
+            ScreenActionDecision(
+                action = ScreenActionType.FAIL,
+                reason = e.localizedMessage ?: "स्क्रीन एक्शन प्लान करने में समस्या आई।"
+            )
+        }
+    }
+
+    private fun parseScreenActionDecision(raw: String): ScreenActionDecision {
+        val actionStr = Regex("(?i)ACTION:\\s*([A-Z_]+)").find(raw)?.groupValues?.getOrNull(1)
+            ?.trim()?.uppercase().orEmpty()
+        val indexVal = Regex("(?i)INDEX:\\s*(-?\\d+)").find(raw)?.groupValues?.getOrNull(1)
+            ?.toIntOrNull()?.takeIf { it >= 0 }
+        val textVal = Regex("(?i)TEXT:\\s*(.*)").find(raw)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val reasonVal = Regex("(?i)REASON:\\s*(.+)").find(raw)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+
+        val action = ScreenActionType.entries.firstOrNull { it.name == actionStr } ?: ScreenActionType.FAIL
+        return ScreenActionDecision(
+            action = action,
+            targetIndex = indexVal,
+            text = textVal,
+            reason = reasonVal
         )
     }
 

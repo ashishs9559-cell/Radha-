@@ -12,14 +12,19 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.accessibility.ScreenCommandIntent
+import com.example.accessibility.ScreenCommandParser
 import com.example.ai.CallSummaryDraft
 import com.example.ai.RadhaAiService
 import com.example.call.CallAssistantCoordinator
 import com.example.control.AndroidAppController
 import com.example.control.AppControlCommand
 import com.example.control.AppControlParser
+import com.example.control.VolumeDirection
 import com.example.data.AssistantLanguage
 import com.example.data.CallSummary
+import com.example.security.SecurityConfirmationGuard
+import com.example.security.SensitiveActionCategory
 import com.example.data.CallSummaryRepository
 import com.example.data.ChatMessage
 import com.example.data.ChatRepository
@@ -392,6 +397,11 @@ class RadhaViewModelTest {
     @Test
     fun `wake word matcher parses Hey RADHA and Hindi wake phrases`() {
         assertEquals("", WakeWordMatcher.extractCommandAfterWakeWord("Hey RADHA"))
+        assertEquals("", WakeWordMatcher.extractCommandAfterWakeWord("Hey Radha."))
+        assertEquals(
+            "YouTube kholo",
+            WakeWordMatcher.extractCommandAfterWakeWord("Hey Radha, YouTube kholo.")
+        )
         assertEquals(
             "what is the weather today",
             WakeWordMatcher.extractCommandAfterWakeWord("Hey RADHA, what is the weather today")
@@ -548,6 +558,14 @@ class RadhaViewModelTest {
         assertEquals(
             AppControlCommand.OpenApp("YouTube"),
             AppControlParser.parseCommand("YouTube खोलो")
+        )
+        assertEquals(
+            AppControlCommand.OpenApp("YouTube"),
+            AppControlParser.parseCommand("YouTube kholo.")
+        )
+        assertEquals(
+            AppControlCommand.OpenRadhaApp,
+            AppControlParser.parseCommand("Open Radha")
         )
         assertEquals(
             AppControlCommand.OpenSettings("wifi"),
@@ -781,5 +799,97 @@ class RadhaViewModelTest {
                 IllegalStateException("App Check attestation rejected")
             )
         )
+    }
+
+    @Test
+    fun `phone control parser handles flashlight, volume, instagram, and defers multi-step tasks to screen automation`() {
+        assertEquals(
+            AppControlCommand.FlashlightControl(true),
+            AppControlParser.parseCommand("Radha flashlight on karo.")
+        )
+        assertEquals(
+            AppControlCommand.FlashlightControl(false),
+            AppControlParser.parseCommand("Turn off the flashlight")
+        )
+        assertEquals(
+            AppControlCommand.VolumeControl(VolumeDirection.UP),
+            AppControlParser.parseCommand("Radha volume badhao.")
+        )
+        assertEquals(
+            AppControlCommand.VolumeControl(VolumeDirection.DOWN),
+            AppControlParser.parseCommand("Volume kam karo")
+        )
+        assertEquals(
+            AppControlCommand.OpenApp("Instagram"),
+            AppControlParser.parseCommand("Radha Instagram kholo.")
+        )
+
+        // Multi-step screen task must not stop at simple OpenApp
+        val multiStepCmd = "Radha YouTube kholo aur latest songs search karke chalao"
+        assertNull(AppControlParser.parseCommand(multiStepCmd))
+        val screenIntent = ScreenCommandParser.parse(multiStepCmd)
+        assertTrue(screenIntent is ScreenCommandIntent.MultiStepGoal)
+        val multi = screenIntent as ScreenCommandIntent.MultiStepGoal
+        assertEquals("YouTube", multi.initialAppToOpen)
+
+        assertEquals(ScreenCommandIntent.ScrollDown, ScreenCommandParser.parse("Neeche scroll karo"))
+        assertEquals(ScreenCommandIntent.ReadScreen, ScreenCommandParser.parse("Screen padho"))
+    }
+
+    @Test
+    fun `security guard requires explicit confirmation for sensitive actions only`() {
+        val payCheck = SecurityConfirmationGuard.inspectUserRequest("Pay 500 via UPI to Ramesh")
+        assertNotNull(payCheck)
+        assertEquals(SensitiveActionCategory.PAYMENT_TRANSFER, payCheck?.category)
+
+        val msgCheck = SecurityConfirmationGuard.inspectUserRequest("Send WhatsApp message to Mom saying hello")
+        assertNotNull(msgCheck)
+        assertEquals(SensitiveActionCategory.SEND_MESSAGE, msgCheck?.category)
+
+        val deleteCheck = SecurityConfirmationGuard.inspectUserRequest("Delete all photos from my gallery")
+        assertNotNull(deleteCheck)
+        assertEquals(SensitiveActionCategory.DELETE_DATA, deleteCheck?.category)
+
+        assertNull(SecurityConfirmationGuard.inspectUserRequest("What is UPI payment?"))
+        assertNull(SecurityConfirmationGuard.inspectUserRequest("Radha YouTube kholo"))
+        assertTrue(SecurityConfirmationGuard.isVoiceConfirmationAffirmative("Haan kar do"))
+        assertTrue(SecurityConfirmationGuard.isVoiceConfirmationNegative("Nahi mat karo"))
+    }
+
+    @Test
+    fun `call summary banner offers resume action during manual takeover on active call`() {
+        var resumeClicked = false
+        val summary = CallSummary(
+            id = 5L,
+            sessionId = 99L,
+            callerLabel = "Amit",
+            outcome = "Manual Takeover (Ashish took over)",
+            purpose = "Quick sync",
+            summaryText = "Amit asked to join the call.",
+            followUpAction = "None",
+            durationSeconds = 18
+        )
+        composeTestRule.setContent {
+            RadhaTheme {
+                LiveCallAssistantBanner(
+                    callState = LiveCallState(
+                        phase = LiveCallPhase.SUMMARY_READY,
+                        callerLabel = "Amit",
+                        activeCallSessionId = 99L,
+                        latestSummary = summary,
+                        isPhoneCallOffhook = true,
+                        canResumeInActiveCall = true
+                    ),
+                    ownerName = "Ashish",
+                    onAnswerWithRadha = {},
+                    onIgnorePrompt = {},
+                    onManualTakeover = {},
+                    onEndCall = {},
+                    onResumeCallAssistant = { resumeClicked = true }
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("resume_call_assist_button").assertIsDisplayed().performClick()
+        assertTrue(resumeClicked)
     }
 }

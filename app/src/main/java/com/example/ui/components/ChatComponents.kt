@@ -657,6 +657,7 @@ fun LiveCallAssistantBanner(
     onIgnorePrompt: () -> Unit,
     onManualTakeover: () -> Unit,
     onEndCall: () -> Unit,
+    onResumeCallAssistant: () -> Unit = {},
     onOpenCallTranscript: (Long) -> Unit = {},
     onDismissSummary: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -747,14 +748,43 @@ fun LiveCallAssistantBanner(
                         color = SoftSlate
                     )
 
-                    if (summary.sessionId != null) {
+                    if (callState.canResumeInActiveCall && callState.isPhoneCallOffhook) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.call_takeover_active_subtitle),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = EmeraldPulse
+                        )
+                    }
+
+                    if (summary.sessionId != null || (callState.canResumeInActiveCall && callState.isPhoneCallOffhook)) {
                         Spacer(modifier = Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                            TextButton(
-                                onClick = { onOpenCallTranscript(summary.sessionId) },
-                                modifier = Modifier.testTag("open_call_transcript_button")
-                            ) {
-                                Text("Open Transcript", color = ElectricCyan)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (callState.canResumeInActiveCall && callState.isPhoneCallOffhook) {
+                                OutlinedButton(
+                                    onClick = onResumeCallAssistant,
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, EmeraldPulse.copy(alpha = 0.7f)),
+                                    modifier = Modifier.testTag("resume_call_assist_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.call_resume_assist),
+                                        color = EmeraldPulse,
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                            }
+                            if (summary.sessionId != null) {
+                                TextButton(
+                                    onClick = { onOpenCallTranscript(summary.sessionId) },
+                                    modifier = Modifier.testTag("open_call_transcript_button")
+                                ) {
+                                    Text("Open Transcript", color = ElectricCyan)
+                                }
                             }
                         }
                     }

@@ -76,7 +76,9 @@ data class LiveCallState(
     val lastRadhaReply: String = "",
     val activeCallSessionId: Long? = null,
     val latestSummary: CallSummary? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val isPhoneCallOffhook: Boolean = false,
+    val canResumeInActiveCall: Boolean = false
 ) {
     val isRingingPrompt: Boolean
         get() = phase == LiveCallPhase.RINGING_AWAITING_PERMISSION

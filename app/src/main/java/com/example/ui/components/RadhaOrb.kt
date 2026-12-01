@@ -13,7 +13,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -47,7 +46,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -55,9 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -439,31 +435,38 @@ fun RadhaOrb(
             )
         }
 
-        // 2. Realistic Female Portrait Avatar in Center
-        val avatarSize = size * 0.79f
+        // 2. Realistic 3D Half-Body Female Avatar with Blinking, Head Motion & Lip-Sync
+        val avatarContainerSize = size * 0.80f
         Box(
-            contentAlignment = Alignment.Center,
+            contentAlignment = Alignment.BottomCenter,
             modifier = Modifier
-                .size(avatarSize)
+                .size(avatarContainerSize)
                 .clip(CircleShape)
-                .background(DeepNavy)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            MidnightNavy.copy(alpha = 0.85f),
+                            DeepNavy.copy(alpha = 0.95f)
+                        )
+                    )
+                )
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.radha_avatar),
+            Radha3dHalfBodyAvatar(
+                orbState = orbState,
+                rmsLevel = rmsLevel,
                 contentDescription = stringResource(R.string.brand_name_short),
-                contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .scale(1.07f)
+                    .size(avatarContainerSize * 0.98f)
+                    .offset(y = (size * 0.055f))
             )
-            // Subtle inner radial rim vignette so avatar blends organically into the neon ring
+            // Subtle inner radial rim vignette so the 3D half-body blends organically into the neon ring
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val r = minOf(this.size.width, this.size.height) / 2f
                 val c = Offset(this.size.width / 2f, this.size.height / 2f)
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.76f to Color.Transparent,
-                        0.93f to MidnightNavy.copy(alpha = 0.45f),
+                        0.74f to Color.Transparent,
+                        0.93f to MidnightNavy.copy(alpha = 0.42f),
                         1.0f to DeepNavy.copy(alpha = 0.85f),
                         center = c,
                         radius = r

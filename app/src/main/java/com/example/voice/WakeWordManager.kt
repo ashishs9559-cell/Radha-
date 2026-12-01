@@ -1,7 +1,9 @@
 package com.example.voice
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -9,6 +11,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.example.data.AssistantLanguage
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,18 +37,18 @@ data class WakeWordState(
 
 object WakeWordMatcher {
     private val WAKE_PREFIX_REGEX = Regex(
-        pattern = "^\\s*(?:hey|he|hi|ok|okay|हे|हेय)\\s+(?:radha|rada|radhaa|राधा|रादा)[,!?.:\\-\\s]*(.*)$",
+        pattern = "^\\s*(?:hey|he|hi|ok|okay|हे|हेय|सुनो)\\s+(?:radha|rada|radhaa|radhe|राधा|रादा)[,!?.।:\\-\\s]*(.*)$",
         options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
     private val WAKE_CONTAINS_REGEX = Regex(
-        pattern = "(?:hey|he|ok|okay|हे)\\s+(?:radha|rada|radhaa|राधा|रादा)[,!?.:\\-\\s]*(.*)$",
+        pattern = "(?:hey|he|hi|ok|okay|हे|हेय)\\s+(?:radha|rada|radhaa|radhe|राधा|रादा)[,!?.।:\\-\\s]*(.*)$",
         options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
 
     /**
      * Returns null if no wake word was matched.
      * Returns "" if only the wake word was spoken (e.g. "Hey RADHA").
-     * Returns the trailing command if spoken in one breath (e.g. "Hey RADHA open my schedule").
+     * Returns the trailing command if spoken in one breath (e.g. "Hey RADHA YouTube kholo").
      */
     fun extractCommandAfterWakeWord(transcript: String): String? {
         val cleaned = transcript.trim()
@@ -53,12 +56,18 @@ object WakeWordMatcher {
 
         val prefixMatch = WAKE_PREFIX_REGEX.matchEntire(cleaned)
         if (prefixMatch != null) {
-            return prefixMatch.groupValues.getOrNull(1)?.trim().orEmpty()
+            return prefixMatch.groupValues.getOrNull(1)?.trim()
+                ?.trimEnd('.', ',', '!', '?', '।')
+                ?.trim()
+                .orEmpty()
         }
 
         val containsMatch = WAKE_CONTAINS_REGEX.find(cleaned)
         if (containsMatch != null) {
-            return containsMatch.groupValues.getOrNull(1)?.trim().orEmpty()
+            return containsMatch.groupValues.getOrNull(1)?.trim()
+                ?.trimEnd('.', ',', '!', '?', '।')
+                ?.trim()
+                .orEmpty()
         }
         return null
     }
@@ -68,6 +77,7 @@ class WakeWordManager(context: Context) {
 
     companion object {
         private const val TAG = "WakeWordManager"
+        private const val PARTIAL_COMMIT_DELAY_MS = 550L
     }
 
     private val appContext = context.applicationContext
@@ -77,6 +87,8 @@ class WakeWordManager(context: Context) {
     private var isPausedExternally = false
     private var activeLanguage = AssistantLanguage.AUTO
     private var triggerLock = false
+    private var consecutiveErrors = 0
+    private var pendingPartialWakeText: String? = null
 
     private val _state = MutableStateFlow(WakeWordState())
     val state: StateFlow<WakeWordState> = _state.asStateFlow()
@@ -90,9 +102,19 @@ class WakeWordManager(context: Context) {
         }
     }
 
+    private val partialCommitRunnable = Runnable {
+        val candidate = pendingPartialWakeText ?: return@Runnable
+        if (!shouldRun || isPausedExternally || triggerLock) return@Runnable
+        val cmd = WakeWordMatcher.extractCommandAfterWakeWord(candidate) ?: return@Runnable
+        emitWakeEvent(candidate, cmd.takeIf { it.isNotBlank() })
+    }
+
     private val listener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             triggerLock = false
+            pendingPartialWakeText = null
+            consecutiveErrors = 0
+            mainHandler.removeCallbacks(partialCommitRunnable)
             _state.update { it.copy(isListeningForWakeWord = true, errorMessage = null) }
         }
 
@@ -102,6 +124,8 @@ class WakeWordManager(context: Context) {
         override fun onEndOfSpeech() = Unit
 
         override fun onError(error: Int) {
+            mainHandler.removeCallbacks(partialCommitRunnable)
+            pendingPartialWakeText = null
             _state.update { it.copy(isListeningForWakeWord = false) }
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 shouldRun = false
@@ -110,28 +134,50 @@ class WakeWordManager(context: Context) {
                 }
                 return
             }
+            if (triggerLock || isPausedExternally || !shouldRun) return
+
+            consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(5)
             val delayMs = when (error) {
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
                 SpeechRecognizer.ERROR_NETWORK,
-                SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> 2_200L
-                else -> 450L
+                SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                SpeechRecognizer.ERROR_AUDIO -> (1_500L * consecutiveErrors).coerceAtMost(6_000L)
+                SpeechRecognizer.ERROR_NO_MATCH,
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 550L
+                else -> (650L * consecutiveErrors).coerceAtMost(3_500L)
             }
             scheduleRestart(delayMs)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
-            val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            val text = matches?.firstOrNull()?.trim().orEmpty()
-            if (text.isEmpty() || triggerLock) return
-
-            val command = WakeWordMatcher.extractCommandAfterWakeWord(text)
-            if (command != null && command.isEmpty()) {
-                // Only wake word spoken; wait briefly or trigger immediately if exact match
-                Log.d(TAG, "Partial wake word detected: $text")
+            if (triggerLock || isPausedExternally || !shouldRun) return
+            val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+            for (text in matches) {
+                val clean = text.trim()
+                if (clean.isEmpty()) continue
+                val cmd = WakeWordMatcher.extractCommandAfterWakeWord(clean)
+                if (cmd != null) {
+                    // Wait briefly to see if a trailing command ("Hey Radha YouTube kholo") follows;
+                    // otherwise fire promptly without waiting for full end-of-speech timeout.
+                    pendingPartialWakeText = clean
+                    mainHandler.removeCallbacks(partialCommitRunnable)
+                    mainHandler.postDelayed(
+                        partialCommitRunnable,
+                        if (cmd.isNotBlank()) 750L else PARTIAL_COMMIT_DELAY_MS
+                    )
+                    Log.d(TAG, "Partial wake word detected: $clean")
+                    break
+                }
             }
         }
 
         override fun onResults(results: Bundle?) {
+            mainHandler.removeCallbacks(partialCommitRunnable)
+            pendingPartialWakeText = null
+            consecutiveErrors = 0
+
+            if (triggerLock || isPausedExternally || !shouldRun) return
+
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
             var matchedText: String? = null
             var extractedCommand: String? = null
@@ -145,31 +191,58 @@ class WakeWordManager(context: Context) {
                 }
             }
 
-            if (matchedText != null && !triggerLock) {
-                triggerLock = true
-                _state.update {
-                    it.copy(isListeningForWakeWord = false, lastDetectedText = matchedText)
-                }
-                _wakeEvents.tryEmit(
-                    WakeWordEvent(
-                        commandText = extractedCommand?.takeIf { it.isNotBlank() },
-                        detectedPhrase = matchedText
-                    )
-                )
-                // Pause slightly while active assistant handles the request
-                scheduleRestart(2_500L)
+            if (matchedText != null) {
+                emitWakeEvent(matchedText, extractedCommand?.takeIf { it.isNotBlank() })
             } else {
-                scheduleRestart(400L)
+                scheduleRestart(450L)
             }
         }
 
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
     }
 
+    private fun emitWakeEvent(matchedText: String, commandText: String?) {
+        if (triggerLock) return
+        triggerLock = true
+        mainHandler.removeCallbacks(partialCommitRunnable)
+        pendingPartialWakeText = null
+        try {
+            recognizer?.cancel()
+        } catch (_: Exception) {
+        }
+        _state.update {
+            it.copy(isListeningForWakeWord = false, lastDetectedText = matchedText)
+        }
+        _wakeEvents.tryEmit(
+            WakeWordEvent(
+                commandText = commandText,
+                detectedPhrase = matchedText
+            )
+        )
+        // Safety fallback restart in case coordinator doesn't call resumeIfArmed
+        scheduleRestart(4_500L)
+    }
+
     fun start(language: AssistantLanguage) {
+        if (ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.RECORD_AUDIO
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            shouldRun = false
+            _state.update {
+                it.copy(
+                    isListeningForWakeWord = false,
+                    errorMessage = "Microphone permission needed for Hey RADHA wake word."
+                )
+            }
+            return
+        }
+
         activeLanguage = language
         shouldRun = true
         isPausedExternally = false
+        consecutiveErrors = 0
         _state.update { it.copy(isPaused = false, errorMessage = null) }
         mainHandler.post {
             if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
@@ -188,8 +261,11 @@ class WakeWordManager(context: Context) {
 
     fun pauseTemporarily() {
         isPausedExternally = true
+        triggerLock = false
+        pendingPartialWakeText = null
         _state.update { it.copy(isPaused = true, isListeningForWakeWord = false) }
         mainHandler.removeCallbacks(restartRunnable)
+        mainHandler.removeCallbacks(partialCommitRunnable)
         mainHandler.post {
             try {
                 recognizer?.cancel()
@@ -202,6 +278,7 @@ class WakeWordManager(context: Context) {
         activeLanguage = language
         if (!shouldRun) return
         isPausedExternally = false
+        triggerLock = false
         _state.update { it.copy(isPaused = false) }
         scheduleRestart(600L)
     }
@@ -209,7 +286,10 @@ class WakeWordManager(context: Context) {
     fun stop() {
         shouldRun = false
         isPausedExternally = false
+        triggerLock = false
+        pendingPartialWakeText = null
         mainHandler.removeCallbacks(restartRunnable)
+        mainHandler.removeCallbacks(partialCommitRunnable)
         mainHandler.post {
             try {
                 recognizer?.cancel()

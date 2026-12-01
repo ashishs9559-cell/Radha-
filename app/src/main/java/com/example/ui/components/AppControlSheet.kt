@@ -14,22 +14,30 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.FlashlightOff
+import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -42,11 +50,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.control.AppControlCommand
+import com.example.control.ConnectedAppStatus
 import com.example.control.QuickAppAction
+import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElevatedNavy
+import com.example.ui.theme.EmeraldPulse
 import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.LuminousViolet
 import com.example.ui.theme.MidnightNavy
 import com.example.ui.theme.SoftSlate
 import com.example.ui.theme.StarlightWhite
@@ -56,6 +68,9 @@ import com.example.ui.theme.fontFamilyForText
 @Composable
 fun AppControlBottomSheet(
     quickActions: List<QuickAppAction>,
+    connectedApps: List<ConnectedAppStatus> = emptyList(),
+    isAccessibilityEnabled: Boolean = false,
+    onOpenAccessibilitySettings: () -> Unit = {},
     onExecuteAction: (AppControlCommand) -> Unit,
     onRunVoiceExample: (String) -> Unit,
     onDismiss: () -> Unit
@@ -96,6 +111,77 @@ fun AppControlBottomSheet(
                 color = SoftSlate
             )
 
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Accessibility AI Screen Control Status Card
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MidnightNavy,
+                border = BorderStroke(
+                    1.dp,
+                    if (isAccessibilityEnabled) EmeraldPulse.copy(alpha = 0.65f) else AmberWarning.copy(alpha = 0.55f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AccessibilityNew,
+                            contentDescription = null,
+                            tint = if (isAccessibilityEnabled) EmeraldPulse else AmberWarning,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = stringResource(R.string.accessibility_permission_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = StarlightWhite
+                            )
+                            Text(
+                                text = if (isAccessibilityEnabled) {
+                                    stringResource(R.string.accessibility_permission_active)
+                                } else {
+                                    "Enable to let RADHA scroll, tap, search & read screens"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isAccessibilityEnabled) EmeraldPulse else SoftSlate
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            onOpenAccessibilitySettings()
+                            onDismiss()
+                        },
+                        shape = CircleShape,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isAccessibilityEnabled) EmeraldPulse.copy(alpha = 0.55f) else ElectricCyan.copy(alpha = 0.65f)
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = if (isAccessibilityEnabled) EmeraldPulse else ElectricCyan
+                        ),
+                        modifier = Modifier.testTag("app_control_accessibility_button")
+                    ) {
+                        Text(
+                            text = if (isAccessibilityEnabled) "Manage" else "Enable",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
 
             Text(
@@ -113,6 +199,10 @@ fun AppControlBottomSheet(
             ) {
                 quickActions.forEach { action ->
                     val icon = when (action.id) {
+                        "flashlight_on" -> Icons.Filled.FlashlightOn
+                        "flashlight_off" -> Icons.Filled.FlashlightOff
+                        "volume_up" -> Icons.AutoMirrored.Filled.VolumeUp
+                        "volume_down" -> Icons.AutoMirrored.Filled.VolumeDown
                         "camera" -> Icons.Filled.CameraAlt
                         "wifi" -> Icons.Filled.Wifi
                         "bluetooth" -> Icons.Filled.Bluetooth
@@ -163,21 +253,71 @@ fun AppControlBottomSheet(
                 }
             }
 
+            if (connectedApps.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(20.dp))
+                Text(
+                    text = "Connected Apps",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ElectricCyan
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    connectedApps.forEach { app ->
+                        Surface(
+                            shape = CircleShape,
+                            color = if (app.installed) EmeraldPulse.copy(alpha = 0.14f) else ElevatedNavy.copy(alpha = 0.55f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (app.installed) EmeraldPulse.copy(alpha = 0.55f) else GlassBorder.copy(alpha = 0.25f)
+                            ),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .testTag("connected_app_${app.id}")
+                                .clickable(enabled = app.installed) {
+                                    onExecuteAction(AppControlCommand.OpenApp(app.displayName))
+                                    onDismiss()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = app.displayName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (app.installed) StarlightWhite else SoftSlate
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (app.installed) "• Ready" else "• Missing",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (app.installed) EmeraldPulse else SoftSlate
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(20.dp))
 
             Text(
                 text = "Try Voice / Chat Commands",
                 style = MaterialTheme.typography.titleMedium,
-                color = ElectricCyan
+                color = LuminousViolet
             )
             Spacer(modifier = Modifier.height(8.dp))
 
             val examples = listOf(
+                "Radha flashlight on karo.",
+                "Radha volume badhao.",
+                "Radha YouTube kholo aur latest songs search karke chalao",
                 "Open Wi-Fi settings",
-                "Open Camera",
-                "Set timer for 5 minutes",
-                "YouTube खोलो",
-                "Set alarm for 7:00 AM"
+                "Set timer for 5 minutes"
             )
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 examples.forEachIndexed { idx, cmd ->

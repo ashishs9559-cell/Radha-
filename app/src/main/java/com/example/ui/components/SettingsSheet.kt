@@ -72,8 +72,14 @@ fun SettingsBottomSheet(
     settings: UserSettings,
     activeVoiceLabel: String? = null,
     isWakeWordListening: Boolean = false,
+    hasOverlayPermission: Boolean = false,
+    isIgnoringBatteryOptimizations: Boolean = false,
+    isAccessibilityEnabled: Boolean = false,
     onOwnerNameSave: (String) -> Unit,
     onWakeWordToggle: (Boolean) -> Unit,
+    onOpenOverlaySettings: () -> Unit = {},
+    onOpenBatterySettings: () -> Unit = {},
+    onOpenAccessibilitySettings: () -> Unit = {},
     onLanguageChange: (AssistantLanguage) -> Unit,
     onHumanAiVoiceChange: (Boolean) -> Unit = {},
     onVoicePersonaChange: (VoicePersona) -> Unit = {},
@@ -209,41 +215,174 @@ fun SettingsBottomSheet(
                 ),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.settings_wake_label),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = StarlightWhite
-                        )
-                        Text(
-                            text = if (isWakeWordListening) {
-                                "Active now — say \"Hey RADHA\" or \"हे राधा\""
-                            } else {
-                                stringResource(R.string.settings_wake_desc)
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (isWakeWordListening) EmeraldPulse else SoftSlate
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_wake_label),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = StarlightWhite
+                            )
+                            Text(
+                                text = if (isWakeWordListening) {
+                                    "Active now — say \"Hey RADHA\" or \"हे राधा\""
+                                } else {
+                                    stringResource(R.string.settings_wake_desc)
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isWakeWordListening) EmeraldPulse else SoftSlate
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = settings.wakeWordEnabled,
+                            onCheckedChange = onWakeWordToggle,
+                            modifier = Modifier.testTag("settings_wake_word_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = SpaceBlack,
+                                checkedTrackColor = EmeraldPulse,
+                                uncheckedThumbColor = SoftSlate,
+                                uncheckedTrackColor = ElevatedNavy
+                            )
                         )
                     }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Switch(
-                        checked = settings.wakeWordEnabled,
-                        onCheckedChange = onWakeWordToggle,
-                        modifier = Modifier.testTag("settings_wake_word_switch"),
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = SpaceBlack,
-                            checkedTrackColor = EmeraldPulse,
-                            uncheckedThumbColor = SoftSlate,
-                            uncheckedTrackColor = ElevatedNavy
-                        )
-                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = GlassBorder.copy(alpha = 0.15f))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Home Screen Floating Overlay Permission Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.overlay_permission_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = StarlightWhite
+                            )
+                            Text(
+                                text = if (hasOverlayPermission) {
+                                    stringResource(R.string.overlay_permission_granted)
+                                } else {
+                                    stringResource(R.string.overlay_permission_needed)
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (hasOverlayPermission) EmeraldPulse else CoralError
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        OutlinedButton(
+                            onClick = onOpenOverlaySettings,
+                            shape = CircleShape,
+                            border = BorderStroke(
+                                1.dp,
+                                if (hasOverlayPermission) ElectricCyan.copy(alpha = 0.55f) else CoralError.copy(alpha = 0.7f)
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = if (hasOverlayPermission) ElectricCyan else StarlightWhite
+                            ),
+                            modifier = Modifier.testTag("settings_overlay_permission_button")
+                        ) {
+                            Text(
+                                text = if (hasOverlayPermission) "Manage" else stringResource(R.string.overlay_grant_button),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = GlassBorder.copy(alpha = 0.15f))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Battery Optimization Guidance Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.battery_opt_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = StarlightWhite
+                            )
+                            Text(
+                                text = if (isIgnoringBatteryOptimizations) {
+                                    stringResource(R.string.battery_opt_unrestricted)
+                                } else {
+                                    stringResource(R.string.battery_opt_restricted)
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isIgnoringBatteryOptimizations) EmeraldPulse else SoftSlate
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        OutlinedButton(
+                            onClick = onOpenBatterySettings,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ElectricCyan),
+                            modifier = Modifier.testTag("settings_battery_opt_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.battery_opt_button),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = GlassBorder.copy(alpha = 0.15f))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Accessibility AI Screen Control Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.accessibility_permission_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = StarlightWhite
+                            )
+                            Text(
+                                text = if (isAccessibilityEnabled) {
+                                    stringResource(R.string.accessibility_permission_active)
+                                } else {
+                                    stringResource(R.string.accessibility_permission_inactive)
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isAccessibilityEnabled) EmeraldPulse else SoftSlate
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        OutlinedButton(
+                            onClick = onOpenAccessibilitySettings,
+                            shape = CircleShape,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isAccessibilityEnabled) EmeraldPulse.copy(alpha = 0.55f) else ElectricCyan.copy(alpha = 0.55f)
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = if (isAccessibilityEnabled) EmeraldPulse else ElectricCyan
+                            ),
+                            modifier = Modifier.testTag("settings_accessibility_button")
+                        ) {
+                            Text(
+                                text = if (isAccessibilityEnabled) "Active" else stringResource(R.string.accessibility_open_settings),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
                 }
             }
 
