@@ -996,7 +996,7 @@ fun LanguageQuickSelector(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (wakeWordEnabled) "Hey RADHA • ON" else "Hey RADHA",
+                        text = if (wakeWordEnabled) "Hey AI / RADHA • ON" else "Hey AI / RADHA",
                         style = MaterialTheme.typography.labelLarge,
                         color = wakeColor
                     )

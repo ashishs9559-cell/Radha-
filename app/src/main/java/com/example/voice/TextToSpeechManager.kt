@@ -57,11 +57,12 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
         private const val TAG = "TextToSpeechManager"
         private const val GEMINI_TTS_MODEL = "gemini-3.1-flash-tts-preview"
         private const val GEMINI_SAMPLE_RATE_HZ = 24_000
-        private const val FIRST_CHUNK_TIMEOUT_MS = 6_500L
+        private const val FIRST_CHUNK_TIMEOUT_MS = 4_800L
 
         private val DEVANAGARI_REGEX = Regex("[\\u0900-\\u097F]")
         private val MARKDOWN_REGEX = Regex("(\\*\\*|__|\\*|_|`|#+\\s?|\\[SAVE_MEMORY:[^\\]]*\\]|\\[APP_ACTION:[^\\]]*\\])")
         private val URL_REGEX = Regex("https?://\\S+")
+        private val EMOJI_REGEX = Regex("[\\x{1F300}-\\x{1FAFF}\\x{2600}-\\x{27BF}]")
 
         // Known Google TTS natural female voice identifiers for Hindi & Indian/US English
         private val FEMALE_HINTS = listOf(
@@ -95,6 +96,11 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
             Log.e(TAG, "Failed to initialize TextToSpeech", e)
             _state.update {
                 it.copy(isReady = false, errorMessage = "Text-to-Speech unavailable on this device.")
+            }
+        }
+        if (isFirebaseAiAvailable()) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { getOrCreateGeminiTtsModel(VoicePersona.WARM_SWEET.geminiVoiceName) }
             }
         }
     }
@@ -155,8 +161,8 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
         messageId: Long? = null,
         preferredLanguage: AssistantLanguage = AssistantLanguage.AUTO,
         femalePreferred: Boolean = true,
-        speechRate: Float = 0.96f,
-        speechPitch: Float = 1.05f,
+        speechRate: Float = 1.02f,
+        speechPitch: Float = 1.02f,
         humanAiVoice: Boolean = true,
         voicePersona: VoicePersona = VoicePersona.WARM_SWEET,
         forPhoneCall: Boolean = false
@@ -187,8 +193,8 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
         messageId: Long? = null,
         preferredLanguage: AssistantLanguage = AssistantLanguage.AUTO,
         femalePreferred: Boolean = true,
-        speechRate: Float = 0.96f,
-        speechPitch: Float = 1.05f,
+        speechRate: Float = 1.02f,
+        speechPitch: Float = 1.02f,
         humanAiVoice: Boolean = true,
         voicePersona: VoicePersona = VoicePersona.WARM_SWEET,
         forPhoneCall: Boolean = false
@@ -271,7 +277,7 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
             speechPitch = speechPitch
         )
         if (started && awaitDeviceTtsCompletion) {
-            delay(120)
+            delay(60)
             withTimeoutOrNull(28_000L) {
                 state.first { !it.isSpeaking }
             }
@@ -384,11 +390,11 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
         isHindiOrHinglish: Boolean
     ): String {
         val languageNote = if (isHindiOrHinglish) {
-            "Pronounce Hindi and English words naturally in a sweet, gentle Indian conversational tone."
+            "Use natural, fluent everyday Indian conversational Hindi and English pronunciation, never robotic."
         } else {
-            "Pronounce everything naturally with warm, gentle human intonation and brief natural pauses at punctuation."
+            "Speak smoothly with natural human warmth, subtle conversational cadence, and never sound robotic."
         }
-        return "${persona.stylePrompt}. $languageNote Read only the following message naturally:\n$cleanedText"
+        return "${persona.stylePrompt}. $languageNote Speak this naturally:\n$cleanedText"
     }
 
     @OptIn(PublicPreviewAPI::class)
@@ -482,12 +488,12 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
             engine.voice = chosenVoice
         }
 
-        // Slightly softer/warmer tuning for natural human-like female cadence on device fallback
-        val effectiveRate = speechRate.coerceIn(0.75f, 1.5f)
+        // Natural conversational cadence on device neural female fallback
+        val effectiveRate = speechRate.coerceIn(0.8f, 1.5f)
         val effectivePitch = if (femalePreferred) {
-            speechPitch.coerceIn(0.96f, 1.25f)
+            speechPitch.coerceIn(0.96f, 1.16f)
         } else {
-            speechPitch.coerceIn(0.8f, 1.25f)
+            speechPitch.coerceIn(0.85f, 1.16f)
         }
         engine.setSpeechRate(effectiveRate)
         engine.setPitch(effectivePitch)
@@ -617,7 +623,10 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
             combined.contains("natural") ||
             combined.contains("studio")
         ) {
-            score += 25
+            score += 45
+        }
+        if (combined.contains("notinstalled")) {
+            score -= 80
         }
         return score
     }
@@ -642,6 +651,7 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
         return raw
             .replace(URL_REGEX, "")
             .replace(MARKDOWN_REGEX, "")
+            .replace(EMOJI_REGEX, "")
             .replace("•", ", ")
             .replace("।", "। ")
             .replace("\n", ". ")

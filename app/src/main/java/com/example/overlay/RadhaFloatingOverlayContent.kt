@@ -1,18 +1,9 @@
 package com.example.overlay
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,16 +38,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,7 +49,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.OrbState
-import com.example.ui.components.Radha3dHalfBodyAvatar
+import com.example.ui.components.Radha3dHologram
+import com.example.ui.components.Radha3dHologramBadge
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.ElectricBlue
@@ -74,9 +60,6 @@ import com.example.ui.theme.LuminousViolet
 import com.example.ui.theme.SoftSlate
 import com.example.ui.theme.SpaceBlack
 import com.example.ui.theme.StarlightWhite
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.sin
 
 @Composable
 fun RadhaFloatingOverlayContent(
@@ -99,28 +82,6 @@ fun RadhaFloatingOverlayContent(
         )
         return
     }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "radha_overlay_motion")
-
-    val wavePhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wave_phase"
-    )
-
-    val floatBob by infiniteTransition.animateFloat(
-        initialValue = -3f,
-        targetValue = 3f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "float_bob"
-    )
 
     val accentColor by animateColorAsState(
         targetValue = when (state.orbState) {
@@ -146,18 +107,6 @@ fun RadhaFloatingOverlayContent(
         label = "overlay_secondary"
     )
 
-    val waveAmplitude by animateFloatAsState(
-        targetValue = when (state.orbState) {
-            OrbState.LISTENING -> 0.45f + (state.rmsLevel.coerceIn(0f, 1f) * 0.55f)
-            OrbState.SPEAKING -> 0.85f
-            OrbState.THINKING -> 0.6f
-            OrbState.ERROR -> 0.35f
-            OrbState.IDLE -> 0.22f
-        },
-        animationSpec = spring(stiffness = 280f),
-        label = "wave_amplitude"
-    )
-
     Box(
         modifier = modifier
             .width(204.dp)
@@ -174,107 +123,39 @@ fun RadhaFloatingOverlayContent(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.fillMaxWidth()
         ) {
-            // Avatar + animated glowing sound waves + top corner minimize/close buttons
+            // Clean 3D Hologram Girl + top corner minimize/close buttons (no distracting rings/bars around her)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(210.dp)
+                    .height(220.dp)
             ) {
-                // Animated Glowing Sound Waves behind the transparent 3D female avatar
+                // Soft ambient radial glow behind the transparent 3D Hologram Girl
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val center = Offset(size.width * 0.5f, size.height * 0.47f)
-                    val baseRadius = size.minDimension * 0.31f
-
-                    // Soft radial aura
+                    val center = Offset(size.width * 0.5f, size.height * 0.48f)
+                    val baseRadius = size.minDimension * 0.44f
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                accentColor.copy(alpha = 0.28f * waveAmplitude + 0.08f),
-                                secondaryColor.copy(alpha = 0.14f * waveAmplitude),
+                                accentColor.copy(alpha = 0.22f),
+                                secondaryColor.copy(alpha = 0.10f),
                                 Color.Transparent
                             ),
                             center = center,
-                            radius = baseRadius * 1.68f
+                            radius = baseRadius
                         ),
                         center = center,
-                        radius = baseRadius * 1.68f
+                        radius = baseRadius
                     )
-
-                    // Concentric glowing sonar rings
-                    for (ringIdx in 0..2) {
-                        val ringPhase = ((wavePhase / (2f * PI.toFloat())) + ringIdx * 0.33f) % 1f
-                        val ringRadius = baseRadius * (0.95f + ringPhase * (0.58f * waveAmplitude + 0.18f))
-                        val ringAlpha = (1f - ringPhase) * (0.48f * waveAmplitude + 0.12f)
-                        drawCircle(
-                            color = if (ringIdx % 2 == 0) accentColor.copy(alpha = ringAlpha)
-                            else secondaryColor.copy(alpha = ringAlpha * 0.9f),
-                            radius = ringRadius,
-                            center = center,
-                            style = Stroke(width = 2.4.dp.toPx() * (1.2f - ringPhase * 0.5f))
-                        )
-                    }
-
-                    // Symmetrical side sound-wave equalizer bars floating beside RADHA
-                    val barCount = 7
-                    for (i in 0 until barCount) {
-                        val norm = i / (barCount - 1f)
-                        val waveOffset = abs(
-                            sin(wavePhase * (if (state.orbState == OrbState.SPEAKING) 2.5f else 1.5f) + i * 0.72f)
-                        )
-                        val barLen = (4.dp.toPx() + 16.dp.toPx() * waveAmplitude * waveOffset) *
-                            (1f - abs(norm - 0.5f) * 0.65f)
-                        val yPos = center.y - 36.dp.toPx() + norm * 72.dp.toPx()
-                        val barColor = if (i % 2 == 0) accentColor else secondaryColor
-                        val barAlpha = (0.35f + 0.55f * waveAmplitude).coerceIn(0f, 0.95f)
-
-                        // Left wave bar
-                        val leftX = center.x - baseRadius * 1.18f - barLen
-                        drawLine(
-                            color = barColor.copy(alpha = barAlpha),
-                            start = Offset(leftX, yPos),
-                            end = Offset(center.x - baseRadius * 1.18f, yPos),
-                            strokeWidth = 3.dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                        // Right wave bar
-                        val rightX = center.x + baseRadius * 1.18f + barLen
-                        drawLine(
-                            color = barColor.copy(alpha = barAlpha),
-                            start = Offset(center.x + baseRadius * 1.18f, yPos),
-                            end = Offset(rightX, yPos),
-                            strokeWidth = 3.dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                    }
-
-                    // Thinking orbital arc
-                    if (state.orbState == OrbState.THINKING) {
-                        val sweepStart = Math.toDegrees(wavePhase.toDouble()).toFloat()
-                        drawArc(
-                            brush = Brush.sweepGradient(
-                                listOf(Color.Transparent, LuminousViolet, ElectricCyan, Color.Transparent),
-                                center = center
-                            ),
-                            startAngle = sweepStart,
-                            sweepAngle = 140f,
-                            useCenter = false,
-                            topLeft = Offset(center.x - baseRadius * 1.12f, center.y - baseRadius * 1.12f),
-                            size = Size(baseRadius * 2.24f, baseRadius * 2.24f),
-                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                        )
-                    }
                 }
 
-                // 3D Half-Body Female Avatar + Eye Blink + Head Motion + Lip-Sync
+                // Cute 3D Hologram Girl + Eye Blink & Lip-Sync
                 val avatarInteraction = remember { MutableInteractionSource() }
                 Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .width(158.dp)
+                        .width(160.dp)
                         .align(Alignment.BottomCenter)
-                        .graphicsLayer {
-                            translationY = floatBob * 1.2f
-                        }
                         .clickable(
                             interactionSource = avatarInteraction,
                             indication = null,
@@ -283,7 +164,7 @@ fun RadhaFloatingOverlayContent(
                         )
                         .testTag("overlay_avatar_tap_target")
                 ) {
-                    Radha3dHalfBodyAvatar(
+                    Radha3dHologram(
                         orbState = state.orbState,
                         rmsLevel = state.rmsLevel,
                         contentDescription = stringResource(R.string.cd_overlay_avatar),
@@ -438,16 +319,6 @@ private fun MinimizedFloatingOrb(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "mini_orb")
-    val pulse by infiniteTransition.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.15f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "mini_pulse"
-    )
     val accent = when (state.orbState) {
         OrbState.LISTENING -> ElectricCyan
         OrbState.THINKING -> LuminousViolet
@@ -469,24 +340,10 @@ private fun MinimizedFloatingOrb(
             }
             .testTag("radha_overlay_minimized")
     ) {
-        // Outer glowing ring
-        Canvas(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .size(84.dp)
-        ) {
-            val radius = size.minDimension * 0.36f * pulse
-            drawCircle(
-                color = accent.copy(alpha = 0.36f),
-                radius = radius,
-                style = Stroke(width = 2.5.dp.toPx())
-            )
-        }
-
-        // Main circular floating avatar pill (58dp >= 48dp touch target)
+        // Main circular floating 3D hologram pill (58dp >= 48dp touch target)
         Surface(
             shape = CircleShape,
-            color = DeepNavy.copy(alpha = 0.9f),
+            color = DeepNavy.copy(alpha = 0.88f),
             border = BorderStroke(2.dp, accent),
             shadowElevation = 6.dp,
             modifier = Modifier
@@ -497,11 +354,11 @@ private fun MinimizedFloatingOrb(
                 .clickable(onClick = onExpand)
                 .testTag("overlay_expand_button")
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.img_radha_3d_avatar),
+            Radha3dHologramBadge(
                 contentDescription = stringResource(R.string.cd_overlay_expand),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(4.dp)
             )
         }
 

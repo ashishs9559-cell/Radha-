@@ -36,12 +36,16 @@ data class WakeWordState(
 )
 
 object WakeWordMatcher {
+    private const val WAKE_PREFIX_WORD = "(?:hey|he|hi|hello|ok|okay|are|arey|हे|हेय|हेलो|हैलो|ओके|अरे|सुनो)"
+    private const val WAKE_NAME_GROUP =
+        "(?:radha|rada|radhaa|radhe|राधा|रादा|राधे|a\\.\\s*i\\.?|a\\.?i\\.?|a\\s+i|ai|ei|ए\\s*आई|एआई|ए\\.आई\\.)"
+
     private val WAKE_PREFIX_REGEX = Regex(
-        pattern = "^\\s*(?:hey|he|hi|ok|okay|हे|हेय|सुनो)\\s+(?:radha|rada|radhaa|radhe|राधा|रादा)[,!?.।:\\-\\s]*(.*)$",
+        pattern = "^\\s*$WAKE_PREFIX_WORD\\s+$WAKE_NAME_GROUP(?=$|[\\s,!?.।:\\-])[,!?.।:\\-\\s]*(.*)$",
         options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
     private val WAKE_CONTAINS_REGEX = Regex(
-        pattern = "(?:hey|he|hi|ok|okay|हे|हेय)\\s+(?:radha|rada|radhaa|radhe|राधा|रादा)[,!?.।:\\-\\s]*(.*)$",
+        pattern = "(?:hey|he|hi|hello|ok|okay|हे|हेय|हेलो|हैलो|ओके)\\s+$WAKE_NAME_GROUP(?=$|[\\s,!?.।:\\-])[,!?.।:\\-\\s]*(.*)$",
         options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
 
@@ -77,7 +81,7 @@ class WakeWordManager(context: Context) {
 
     companion object {
         private const val TAG = "WakeWordManager"
-        private const val PARTIAL_COMMIT_DELAY_MS = 550L
+        private const val PARTIAL_COMMIT_DELAY_MS = 260L
     }
 
     private val appContext = context.applicationContext
@@ -130,21 +134,33 @@ class WakeWordManager(context: Context) {
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 shouldRun = false
                 _state.update {
-                    it.copy(errorMessage = "Microphone permission needed for Hey RADHA wake word.")
+                    it.copy(errorMessage = "Microphone permission needed for Hey AI / Hey RADHA wake word.")
                 }
                 return
             }
             if (triggerLock || isPausedExternally || !shouldRun) return
 
             consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(5)
+            if (consecutiveErrors >= 2 && (
+                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                        error == SpeechRecognizer.ERROR_CLIENT ||
+                        error == SpeechRecognizer.ERROR_AUDIO
+                    )
+            ) {
+                try {
+                    recognizer?.destroy()
+                } catch (_: Exception) {
+                }
+                recognizer = null
+            }
             val delayMs = when (error) {
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
                 SpeechRecognizer.ERROR_NETWORK,
                 SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
-                SpeechRecognizer.ERROR_AUDIO -> (1_500L * consecutiveErrors).coerceAtMost(6_000L)
+                SpeechRecognizer.ERROR_AUDIO -> (1_200L * consecutiveErrors).coerceAtMost(5_000L)
                 SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 550L
-                else -> (650L * consecutiveErrors).coerceAtMost(3_500L)
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 450L
+                else -> (600L * consecutiveErrors).coerceAtMost(3_000L)
             }
             scheduleRestart(delayMs)
         }
@@ -163,7 +179,7 @@ class WakeWordManager(context: Context) {
                     mainHandler.removeCallbacks(partialCommitRunnable)
                     mainHandler.postDelayed(
                         partialCommitRunnable,
-                        if (cmd.isNotBlank()) 750L else PARTIAL_COMMIT_DELAY_MS
+                        if (cmd.isNotBlank()) 450L else PARTIAL_COMMIT_DELAY_MS
                     )
                     Log.d(TAG, "Partial wake word detected: $clean")
                     break
@@ -194,7 +210,7 @@ class WakeWordManager(context: Context) {
             if (matchedText != null) {
                 emitWakeEvent(matchedText, extractedCommand?.takeIf { it.isNotBlank() })
             } else {
-                scheduleRestart(450L)
+                scheduleRestart(250L)
             }
         }
 
@@ -233,7 +249,7 @@ class WakeWordManager(context: Context) {
             _state.update {
                 it.copy(
                     isListeningForWakeWord = false,
-                    errorMessage = "Microphone permission needed for Hey RADHA wake word."
+                    errorMessage = "Microphone permission needed for Hey AI / Hey RADHA wake word."
                 )
             }
             return
@@ -280,7 +296,7 @@ class WakeWordManager(context: Context) {
         isPausedExternally = false
         triggerLock = false
         _state.update { it.copy(isPaused = false) }
-        scheduleRestart(600L)
+        scheduleRestart(300L)
     }
 
     fun stop() {
@@ -337,7 +353,9 @@ class WakeWordManager(context: Context) {
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 850L)
             }
             recognizer?.startListening(intent)
         } catch (e: Exception) {

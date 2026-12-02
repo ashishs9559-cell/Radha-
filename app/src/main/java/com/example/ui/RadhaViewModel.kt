@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
@@ -11,8 +12,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.example.accessibility.RadhaAccessibilityService
-import com.example.accessibility.ScreenAutomationCoordinator
 import com.example.ai.RadhaAiService
 import com.example.call.CallAssistantCoordinator
 import com.example.call.WakeWordService
@@ -20,6 +19,9 @@ import com.example.control.AndroidAppController
 import com.example.control.AppControlCommand
 import com.example.control.ConnectedAppStatus
 import com.example.control.QuickAppAction
+import com.example.control.RadhaAccessibilityService
+import com.example.control.ScreenAutomationCoordinator
+import com.example.control.ScreenCommandParser
 import com.example.data.AssistantLanguage
 import com.example.data.CallApprovalMode
 import com.example.data.CallPermissionStatus
@@ -30,13 +32,18 @@ import com.example.data.ChatRepository
 import com.example.data.ChatSessionSummary
 import com.example.data.LiveCallPhase
 import com.example.data.LiveCallState
+import com.example.data.LiveWeatherService
 import com.example.data.MemoryCategory
 import com.example.data.MemoryRepository
+import com.example.data.OpenMeteoWeatherService
 import com.example.data.OrbState
 import com.example.data.PersonalMemory
 import com.example.data.SettingsRepository
+import com.example.data.UserMood
 import com.example.data.UserSettings
 import com.example.data.VoicePersona
+import com.example.data.WeatherUiState
+import kotlin.math.roundToInt
 import com.example.security.PendingSecurityConfirmation
 import com.example.security.SecurityConfirmationGuard
 import com.example.voice.TextToSpeechManager
@@ -51,6 +58,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -85,8 +93,9 @@ data class RadhaUiState(
     val callPermissionStatus: CallPermissionStatus = CallPermissionStatus(),
     val hasOverlayPermission: Boolean = false,
     val isIgnoringBatteryOptimizations: Boolean = false,
-    val isAccessibilityServiceEnabled: Boolean = false,
-    val pendingSecurityConfirmation: PendingSecurityConfirmation? = null
+    val isAccessibilityEnabled: Boolean = false,
+    val pendingSecurityConfirmation: PendingSecurityConfirmation? = null,
+    val weatherState: WeatherUiState = WeatherUiState.Loading
 ) {
     val orbState: OrbState
         get() = when {
@@ -111,8 +120,10 @@ private data class InternalTransientState(
     val orbFocusExpanded: Boolean = true,
     val hasOverlayPermission: Boolean = false,
     val isIgnoringBatteryOptimizations: Boolean = false,
+    val isAccessibilityEnabled: Boolean = false,
     val connectedAppStatuses: List<ConnectedAppStatus> = emptyList(),
-    val pendingSecurityConfirmation: PendingSecurityConfirmation? = null
+    val pendingSecurityConfirmation: PendingSecurityConfirmation? = null,
+    val weatherState: WeatherUiState = WeatherUiState.Loading
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -127,9 +138,10 @@ class RadhaViewModel(
     private val memoryRepository: MemoryRepository? = null,
     private val callSummaryRepository: CallSummaryRepository? = null,
     private val appController: AndroidAppController? = null,
-    private val screenAutomationCoordinator: ScreenAutomationCoordinator? = null,
     private val releaseAudioManagersOnClear: Boolean = true,
-    private val isAppForegroundFlow: StateFlow<Boolean>? = null
+    private val isAppForegroundFlow: StateFlow<Boolean>? = null,
+    private val screenAutomationCoordinator: ScreenAutomationCoordinator? = null,
+    private val weatherService: LiveWeatherService = OpenMeteoWeatherService()
 ) : ViewModel() {
 
     companion object {
@@ -195,8 +207,7 @@ class RadhaViewModel(
         permissionStatusFlow,
         wakeStateFlow,
         memoriesFlow,
-        callSummariesFlow,
-        RadhaAccessibilityService.isConnected
+        callSummariesFlow
     ) { values ->
         val sessionId = values[0] as Long?
         @Suppress("UNCHECKED_CAST")
@@ -214,7 +225,6 @@ class RadhaViewModel(
         val memories = values[10] as List<PersonalMemory>
         @Suppress("UNCHECKED_CAST")
         val callSummaries = values[11] as List<CallSummary>
-        val accessibilityConnected = values[12] as Boolean
 
         val combinedError = transient.errorMessage ?: voice.errorMessage ?: wakeState.errorMessage
 
@@ -249,8 +259,9 @@ class RadhaViewModel(
             callPermissionStatus = permStatus,
             hasOverlayPermission = transient.hasOverlayPermission,
             isIgnoringBatteryOptimizations = transient.isIgnoringBatteryOptimizations,
-            isAccessibilityServiceEnabled = accessibilityConnected,
-            pendingSecurityConfirmation = transient.pendingSecurityConfirmation
+            isAccessibilityEnabled = transient.isAccessibilityEnabled,
+            pendingSecurityConfirmation = transient.pendingSecurityConfirmation,
+            weatherState = transient.weatherState
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RadhaUiState())
 
@@ -259,6 +270,8 @@ class RadhaViewModel(
             val sessionId = chatRepository.ensureInitialSession()
             activeSessionIdFlow.value = sessionId
         }
+
+        refreshWeather(speakSummary = false)
 
         viewModelScope.launch {
             voiceInputManager.finalTranscripts.collect { spokenText ->
@@ -357,8 +370,23 @@ class RadhaViewModel(
 
             chatRepository.addUserMessage(sessionId, text)
 
-            // 1. Direct Android App Control command handling (fast local execution)
-            val directAppResult = appController?.tryHandleDirectCommand(text)
+            // 1. Multi-step Accessibility Screen Control & Direct Android App Control
+            if (ScreenCommandParser.parseCommand(text) != null) {
+                transientState.update {
+                    it.copy(
+                        isThinking = true,
+                        streamingText = "",
+                        actionStatusMessage = null,
+                        errorMessage = null,
+                        lastFailedPrompt = null,
+                        orbFocusExpanded = false
+                    )
+                }
+            }
+            val directAppResult = screenAutomationCoordinator?.tryHandleScreenCommand(
+                rawInput = text,
+                preferredLanguage = currentSettings.language
+            ) ?: appController?.tryHandleDirectCommand(text)
             if (directAppResult != null && directAppResult.handled) {
                 val savedId = chatRepository.addAssistantMessage(sessionId, directAppResult.feedbackMessage)
                 transientState.update {
@@ -386,53 +414,6 @@ class RadhaViewModel(
                 return@launch
             }
 
-            // 1b. Accessibility AI Screen Control (single-step or multi-step workflow)
-            val screenCandidate = com.example.accessibility.ScreenCommandParser.parse(text)
-            if (screenCandidate != null && screenAutomationCoordinator != null) {
-                transientState.update {
-                    it.copy(
-                        isThinking = true,
-                        streamingText = "स्क्रीन कंट्रोल शुरू किया जा रहा है…",
-                        actionStatusMessage = null,
-                        errorMessage = null,
-                        orbFocusExpanded = false
-                    )
-                }
-                val screenResult = screenAutomationCoordinator.tryHandleScreenCommand(
-                    rawInput = text,
-                    language = currentSettings.language,
-                    onStepProgress = { stepMsg ->
-                        transientState.update { st -> st.copy(streamingText = stepMsg) }
-                    }
-                )
-                if (screenResult != null && screenResult.handled) {
-                    val savedId = chatRepository.addAssistantMessage(sessionId, screenResult.feedbackMessage)
-                    transientState.update {
-                        it.copy(
-                            isThinking = false,
-                            streamingText = "",
-                            actionStatusMessage = screenResult.feedbackMessage,
-                            errorMessage = if (screenResult.success) null else screenResult.feedbackMessage,
-                            lastFailedPrompt = null,
-                            orbFocusExpanded = false
-                        )
-                    }
-                    if (currentSettings.autoSpeak) {
-                        ttsManager.speak(
-                            text = screenResult.feedbackMessage,
-                            messageId = savedId,
-                            preferredLanguage = currentSettings.language,
-                            femalePreferred = currentSettings.femaleVoicePreferred,
-                            speechRate = currentSettings.speechRate,
-                            speechPitch = currentSettings.speechPitch,
-                            humanAiVoice = currentSettings.humanAiVoiceEnabled,
-                            voicePersona = currentSettings.voicePersona
-                        )
-                    }
-                    return@launch
-                }
-            }
-
             // 2. Capture explicit memory hints locally right away so they're immediately available
             extractExplicitMemory(text)?.let { (cat, fact) ->
                 memoryRepository?.addMemory(fact, cat)
@@ -453,12 +434,13 @@ class RadhaViewModel(
 
             try {
                 var rawResponse = ""
-                aiService.streamReply(
+                aiService.streamJarvisReply(
                     history = historySnapshot,
                     userMessage = text,
                     preferredLanguage = currentSettings.language,
                     ownerName = currentSettings.ownerName,
-                    memories = recentMemories
+                    memories = recentMemories,
+                    liveContext = buildSituationalContext()
                 ).collect { partial ->
                     rawResponse = partial
                     val cleanPartial = stripPartialDirectives(partial)
@@ -518,6 +500,92 @@ class RadhaViewModel(
         }
     }
 
+    fun analyzePhotoWithPrompt(
+        bitmap: Bitmap,
+        prompt: String = "Describe what is in this photo clearly and helpfully."
+    ) {
+        if (transientState.value.isThinking) return
+        ttsManager.stop()
+        voiceInputManager.clearError()
+
+        generationJob?.cancel()
+        generationJob = viewModelScope.launch {
+            val sessionId = activeSessionIdFlow.value ?: chatRepository.ensureInitialSession().also {
+                activeSessionIdFlow.value = it
+            }
+            val currentSettings = settingsFlow.value
+            chatRepository.addUserMessage(sessionId, "[Photo] $prompt")
+            transientState.update {
+                it.copy(
+                    isThinking = true,
+                    streamingText = "",
+                    actionStatusMessage = null,
+                    errorMessage = null,
+                    lastFailedPrompt = null,
+                    orbFocusExpanded = false
+                )
+            }
+            try {
+                var rawResponse = ""
+                aiService.streamImageReply(
+                    bitmap = bitmap,
+                    prompt = prompt,
+                    preferredLanguage = currentSettings.language,
+                    ownerName = currentSettings.ownerName
+                ).collect { partial ->
+                    rawResponse = partial
+                    transientState.update {
+                        it.copy(isThinking = true, streamingText = stripPartialDirectives(partial))
+                    }
+                }
+                val clean = processDirectivesAndStrip(rawResponse)
+                if (clean.isNotBlank()) {
+                    val savedId = chatRepository.addAssistantMessage(sessionId, clean)
+                    transientState.update {
+                        it.copy(
+                            isThinking = false,
+                            streamingText = "",
+                            errorMessage = null,
+                            lastFailedPrompt = null
+                        )
+                    }
+                    if (currentSettings.autoSpeak) {
+                        ttsManager.speak(
+                            text = clean,
+                            messageId = savedId,
+                            preferredLanguage = currentSettings.language,
+                            femalePreferred = currentSettings.femaleVoicePreferred,
+                            speechRate = currentSettings.speechRate,
+                            speechPitch = currentSettings.speechPitch,
+                            humanAiVoice = currentSettings.humanAiVoiceEnabled,
+                            voicePersona = currentSettings.voicePersona
+                        )
+                    }
+                } else {
+                    transientState.update {
+                        it.copy(
+                            isThinking = false,
+                            streamingText = "",
+                            errorMessage = "RADHA could not inspect this photo right now."
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                transientState.update { it.copy(isThinking = false, streamingText = "") }
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Photo analysis failed", e)
+                transientState.update {
+                    it.copy(
+                        isThinking = false,
+                        streamingText = "",
+                        errorMessage = e.localizedMessage ?: "Unable to analyze photo right now."
+                    )
+                }
+            }
+        }
+    }
+
     fun retryLastFailedPrompt() {
         val prompt = transientState.value.lastFailedPrompt ?: return
         if (transientState.value.isThinking) return
@@ -543,12 +611,13 @@ class RadhaViewModel(
 
             try {
                 var rawResponse = ""
-                aiService.streamReply(
+                aiService.streamJarvisReply(
                     history = historyWithoutLastUser,
                     userMessage = prompt,
                     preferredLanguage = currentSettings.language,
                     ownerName = currentSettings.ownerName,
-                    memories = recentMemories
+                    memories = recentMemories,
+                    liveContext = buildSituationalContext()
                 ).collect { partial ->
                     rawResponse = partial
                     transientState.update {
@@ -595,6 +664,19 @@ class RadhaViewModel(
                 }
             }
         }
+    }
+
+    private fun buildSituationalContext(): String {
+        val now = java.text.SimpleDateFormat(
+            "EEEE, dd MMM yyyy, hh:mm a",
+            java.util.Locale.ENGLISH
+        ).format(java.util.Date())
+        val weatherPart = when (val w = transientState.value.weatherState) {
+            is WeatherUiState.Ready ->
+                ", Weather in ${w.info.locationLabel}: ${w.info.temperatureCelsius.roundToInt()}°C ${w.info.conditionLabel}"
+            else -> ""
+        }
+        return "Current time: $now$weatherPart"
     }
 
     private fun extractExplicitMemory(text: String): Pair<MemoryCategory, String>? {
@@ -793,6 +875,70 @@ class RadhaViewModel(
         }
     }
 
+    fun setUserMood(mood: UserMood) {
+        viewModelScope.launch {
+            settingsRepository.setUserMood(mood)
+        }
+    }
+
+    fun cycleUserMood() {
+        val current = settingsFlow.value.userMood
+        val all = UserMood.entries
+        val next = all[(all.indexOf(current) + 1) % all.size]
+        setUserMood(next)
+    }
+
+    fun refreshWeather(speakSummary: Boolean = false) {
+        viewModelScope.launch {
+            if (transientState.value.weatherState !is WeatherUiState.Ready) {
+                transientState.update { it.copy(weatherState = WeatherUiState.Loading) }
+            }
+            val result = weatherService.fetchCurrentWeather()
+            result.onSuccess { info ->
+                transientState.update { it.copy(weatherState = WeatherUiState.Ready(info)) }
+                if (speakSummary) {
+                    val tempRounded = info.temperatureCelsius.roundToInt()
+                    val currentSettings = settingsFlow.value
+                    val spokenText = if (currentSettings.language == AssistantLanguage.ENGLISH) {
+                        "Right now in ${info.locationLabel}, it is ${tempRounded}°C and ${info.conditionLabel}."
+                    } else {
+                        "${info.locationLabel} में अभी मौसम ${info.conditionLabel} है और तापमान ${tempRounded}°C है।"
+                    }
+                    val sessionId = activeSessionIdFlow.value ?: chatRepository.ensureInitialSession().also {
+                        activeSessionIdFlow.value = it
+                    }
+                    val msgId = chatRepository.addAssistantMessage(sessionId, spokenText)
+                    if (currentSettings.autoSpeak) {
+                        ttsManager.speak(
+                            text = spokenText,
+                            messageId = msgId,
+                            preferredLanguage = currentSettings.language,
+                            femalePreferred = currentSettings.femaleVoicePreferred,
+                            speechRate = currentSettings.speechRate,
+                            speechPitch = currentSettings.speechPitch,
+                            humanAiVoice = currentSettings.humanAiVoiceEnabled,
+                            voicePersona = currentSettings.voicePersona
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                if (transientState.value.weatherState !is WeatherUiState.Ready) {
+                    transientState.update {
+                        it.copy(
+                            weatherState = WeatherUiState.Error(
+                                err.localizedMessage ?: "Weather unavailable"
+                            )
+                        )
+                    }
+                } else if (speakSummary) {
+                    transientState.update {
+                        it.copy(actionStatusMessage = "Unable to refresh weather right now.")
+                    }
+                }
+            }
+        }
+    }
+
     fun setSpeechRate(rate: Float) {
         viewModelScope.launch {
             settingsRepository.setSpeechRate(rate)
@@ -829,22 +975,30 @@ class RadhaViewModel(
     }
 
     fun syncWakeWordServiceIfNeeded(context: Context) {
-        val enabled = settingsFlow.value.wakeWordEnabled
         val micGranted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
-        if (enabled && micGranted) {
-            val wakeState = wakeWordManager?.state?.value
-            if (wakeState != null && !wakeState.isListeningForWakeWord && !wakeState.isPaused) {
-                wakeWordManager.start(settingsFlow.value.language)
+        if (!micGranted) return
+
+        viewModelScope.launch {
+            val explicitlyChosen = settingsRepository.hasExplicitWakeWordChoice.first()
+            if (!explicitlyChosen) {
+                setWakeWordEnabled(context, true)
+                return@launch
             }
-            try {
-                ContextCompat.startForegroundService(
-                    context,
-                    Intent(context, WakeWordService::class.java)
-                )
-            } catch (_: Exception) {
+            if (settingsFlow.value.wakeWordEnabled) {
+                val wakeState = wakeWordManager?.state?.value
+                if (wakeState != null && !wakeState.isListeningForWakeWord && !wakeState.isPaused) {
+                    wakeWordManager.start(settingsFlow.value.language)
+                }
+                try {
+                    ContextCompat.startForegroundService(
+                        context,
+                        Intent(context, WakeWordService::class.java)
+                    )
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -854,10 +1008,13 @@ class RadhaViewModel(
         val powerManager = context.getSystemService(PowerManager::class.java)
         val ignoringBattery = powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
         val appsStatus = appController?.getConnectedAppStatuses().orEmpty()
+        val accessibilityActive = screenAutomationCoordinator?.isAccessibilityEnabled()
+            ?: RadhaAccessibilityService.isServiceEnabled(context)
         transientState.update {
             it.copy(
                 hasOverlayPermission = canDraw,
                 isIgnoringBatteryOptimizations = ignoringBattery,
+                isAccessibilityEnabled = accessibilityActive,
                 connectedAppStatuses = appsStatus
             )
         }
@@ -876,10 +1033,6 @@ class RadhaViewModel(
                 actionStatusMessage = "सुरक्षा के लिए यह कार्य रद्द कर दिया गया है।"
             )
         }
-    }
-
-    fun openAccessibilitySettings() {
-        screenAutomationCoordinator?.openAccessibilitySettings()
     }
 
     // --- Call Assistant Controls ---
@@ -1023,9 +1176,10 @@ class RadhaViewModelFactory(
     private val memoryRepository: MemoryRepository? = null,
     private val callSummaryRepository: CallSummaryRepository? = null,
     private val appController: AndroidAppController? = null,
-    private val screenAutomationCoordinator: ScreenAutomationCoordinator? = null,
     private val releaseAudioManagersOnClear: Boolean = true,
-    private val isAppForegroundFlow: StateFlow<Boolean>? = null
+    private val isAppForegroundFlow: StateFlow<Boolean>? = null,
+    private val screenAutomationCoordinator: ScreenAutomationCoordinator? = null,
+    private val weatherService: LiveWeatherService = OpenMeteoWeatherService()
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1041,9 +1195,10 @@ class RadhaViewModelFactory(
                 memoryRepository = memoryRepository,
                 callSummaryRepository = callSummaryRepository,
                 appController = appController,
-                screenAutomationCoordinator = screenAutomationCoordinator,
                 releaseAudioManagersOnClear = releaseAudioManagersOnClear,
-                isAppForegroundFlow = isAppForegroundFlow
+                isAppForegroundFlow = isAppForegroundFlow,
+                screenAutomationCoordinator = screenAutomationCoordinator,
+                weatherService = weatherService
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

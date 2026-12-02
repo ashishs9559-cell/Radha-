@@ -21,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CameraAlt
@@ -52,7 +51,6 @@ import com.example.R
 import com.example.control.AppControlCommand
 import com.example.control.ConnectedAppStatus
 import com.example.control.QuickAppAction
-import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElevatedNavy
@@ -71,6 +69,7 @@ fun AppControlBottomSheet(
     connectedApps: List<ConnectedAppStatus> = emptyList(),
     isAccessibilityEnabled: Boolean = false,
     onOpenAccessibilitySettings: () -> Unit = {},
+    onOpenAppInfoSettings: () -> Unit = {},
     onExecuteAction: (AppControlCommand) -> Unit,
     onRunVoiceExample: (String) -> Unit,
     onDismiss: () -> Unit
@@ -113,70 +112,74 @@ fun AppControlBottomSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Accessibility AI Screen Control Status Card
+            // AI Screen Control Status & Android 13+ Restricted Settings Fix
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MidnightNavy,
                 border = BorderStroke(
                     1.dp,
-                    if (isAccessibilityEnabled) EmeraldPulse.copy(alpha = 0.65f) else AmberWarning.copy(alpha = 0.55f)
+                    if (isAccessibilityEnabled) EmeraldPulse.copy(alpha = 0.5f) else ElectricCyan.copy(alpha = 0.35f)
                 ),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("app_control_screen_card")
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = stringResource(R.string.screen_control_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ElectricCyan
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (isAccessibilityEnabled) {
+                            stringResource(R.string.screen_control_active)
+                        } else {
+                            stringResource(R.string.screen_control_inactive)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isAccessibilityEnabled) EmeraldPulse else SoftSlate
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
                     Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.AccessibilityNew,
-                            contentDescription = null,
-                            tint = if (isAccessibilityEnabled) EmeraldPulse else AmberWarning,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
+                        OutlinedButton(
+                            onClick = onOpenAccessibilitySettings,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.55f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ElectricCyan),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("app_control_accessibility_button")
+                        ) {
                             Text(
-                                text = stringResource(R.string.accessibility_permission_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = StarlightWhite
+                                text = stringResource(R.string.screen_control_enable_button),
+                                style = MaterialTheme.typography.labelSmall
                             )
+                        }
+                        OutlinedButton(
+                            onClick = onOpenAppInfoSettings,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, LuminousViolet.copy(alpha = 0.55f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = StarlightWhite),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("app_control_app_info_button")
+                        ) {
                             Text(
-                                text = if (isAccessibilityEnabled) {
-                                    stringResource(R.string.accessibility_permission_active)
-                                } else {
-                                    "Enable to let RADHA scroll, tap, search & read screens"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isAccessibilityEnabled) EmeraldPulse else SoftSlate
+                                text = stringResource(R.string.screen_control_app_info_button),
+                                style = MaterialTheme.typography.labelSmall
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            onOpenAccessibilitySettings()
-                            onDismiss()
-                        },
-                        shape = CircleShape,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isAccessibilityEnabled) EmeraldPulse.copy(alpha = 0.55f) else ElectricCyan.copy(alpha = 0.65f)
-                        ),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = if (isAccessibilityEnabled) EmeraldPulse else ElectricCyan
-                        ),
-                        modifier = Modifier.testTag("app_control_accessibility_button")
-                    ) {
+                    if (!isAccessibilityEnabled) {
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = if (isAccessibilityEnabled) "Manage" else "Enable",
-                            style = MaterialTheme.typography.labelMedium
+                            text = stringResource(R.string.screen_control_restricted_hint),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SoftSlate
                         )
                     }
                 }
@@ -313,11 +316,12 @@ fun AppControlBottomSheet(
             Spacer(modifier = Modifier.height(8.dp))
 
             val examples = listOf(
+                "Radha YouTube kholo aur latest songs search karke chalao",
+                "Scroll down",
+                "Back jao",
                 "Radha flashlight on karo.",
                 "Radha volume badhao.",
-                "Radha YouTube kholo aur latest songs search karke chalao",
-                "Open Wi-Fi settings",
-                "Set timer for 5 minutes"
+                "Open Wi-Fi settings"
             )
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 examples.forEachIndexed { idx, cmd ->

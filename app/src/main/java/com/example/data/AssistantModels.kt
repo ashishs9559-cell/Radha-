@@ -14,6 +14,110 @@ enum class OrbState {
     ERROR
 }
 
+enum class UserMood(val label: String, val tagline: String) {
+    HAPPY("Happy", "Keep Smiling"),
+    FOCUSED("Focused", "Stay Sharp"),
+    CALM("Calm", "Breathe Easy"),
+    INSPIRED("Inspired", "Dream Big")
+}
+
+enum class AiMoodTone {
+    ATTENTIVE,
+    CURIOUS,
+    EXPRESSIVE,
+    ON_DUTY,
+    CONCERNED,
+    WARM_HAPPY,
+    PLAYFUL_BRIGHT,
+    FOCUSED_READY,
+    CALM_PEACEFUL
+}
+
+data class AiMoodStatus(
+    val label: String,
+    val tagline: String,
+    val tone: AiMoodTone
+)
+
+fun resolveAiMood(
+    orbState: OrbState,
+    voicePersona: VoicePersona = VoicePersona.WARM_SWEET,
+    userMood: UserMood = UserMood.HAPPY,
+    liveCallState: LiveCallState = LiveCallState(),
+    isWakeWordListening: Boolean = false
+): AiMoodStatus {
+    if (liveCallState.isRingingPrompt) {
+        return AiMoodStatus(
+            label = "Alert",
+            tagline = "Incoming Call",
+            tone = AiMoodTone.ON_DUTY
+        )
+    }
+    if (liveCallState.isCallConversationActive) {
+        return AiMoodStatus(
+            label = "On Duty",
+            tagline = "Assisting Call",
+            tone = AiMoodTone.ON_DUTY
+        )
+    }
+    return when (orbState) {
+        OrbState.LISTENING -> AiMoodStatus(
+            label = "Attentive",
+            tagline = "Listening to You",
+            tone = AiMoodTone.ATTENTIVE
+        )
+        OrbState.THINKING -> AiMoodStatus(
+            label = "Curious",
+            tagline = "Thinking Fast",
+            tone = AiMoodTone.CURIOUS
+        )
+        OrbState.SPEAKING -> AiMoodStatus(
+            label = "Expressive",
+            tagline = "Talking Warmly",
+            tone = AiMoodTone.EXPRESSIVE
+        )
+        OrbState.ERROR -> AiMoodStatus(
+            label = "Concerned",
+            tagline = "Needs Attention",
+            tone = AiMoodTone.CONCERNED
+        )
+        OrbState.IDLE -> when (userMood) {
+            UserMood.HAPPY -> when (voicePersona) {
+                VoicePersona.BRIGHT_CHEERFUL -> AiMoodStatus(
+                    label = "Cheerful",
+                    tagline = "Playful & Bright",
+                    tone = AiMoodTone.PLAYFUL_BRIGHT
+                )
+                VoicePersona.GENTLE_SOFT -> AiMoodStatus(
+                    label = "Affectionate",
+                    tagline = "Sweet & Gentle",
+                    tone = AiMoodTone.WARM_HAPPY
+                )
+                VoicePersona.WARM_SWEET -> AiMoodStatus(
+                    label = "Cheerful",
+                    tagline = if (isWakeWordListening) "Always Listening" else "Warm & Loving",
+                    tone = AiMoodTone.WARM_HAPPY
+                )
+            }
+            UserMood.FOCUSED -> AiMoodStatus(
+                label = "Focused",
+                tagline = if (isWakeWordListening) "Hey RADHA Armed" else "Ready to Assist",
+                tone = AiMoodTone.FOCUSED_READY
+            )
+            UserMood.CALM -> AiMoodStatus(
+                label = "Peaceful",
+                tagline = "Calm & Gentle",
+                tone = AiMoodTone.CALM_PEACEFUL
+            )
+            UserMood.INSPIRED -> AiMoodStatus(
+                label = "Inspired",
+                tagline = "Creative Energy",
+                tone = AiMoodTone.PLAYFUL_BRIGHT
+            )
+        }
+    }
+}
+
 enum class CallApprovalMode(val title: String, val description: String) {
     ASK_EVERY_TIME(
         "पहले Ashish से पूछेगी (Ask First)",
@@ -128,17 +232,17 @@ enum class VoicePersona(
     WARM_SWEET(
         geminiVoiceName = "Sulafat",
         label = "Warm & Sweet",
-        stylePrompt = "Speak warmly, gently, and naturally like a kind, caring young Indian woman in a friendly conversation, with natural pauses and soft expression"
+        stylePrompt = "Speak naturally like a warm, friendly, intelligent human companion with effortless conversational rhythm and genuine warmth"
     ),
     GENTLE_SOFT(
         geminiVoiceName = "Vindemiatrix",
         label = "Soft & Gentle",
-        stylePrompt = "Speak in a calm, sweet, soothing, and polite human female voice with smooth conversational warmth"
+        stylePrompt = "Speak in a calm, soothing, affectionate human voice with smooth relaxed conversational flow"
     ),
     BRIGHT_CHEERFUL(
         geminiVoiceName = "Aoede",
         label = "Cheerful & Lively",
-        stylePrompt = "Speak cheerfully, sweetly, and expressively like a warm, friendly human woman"
+        stylePrompt = "Speak brightly, warmly, and expressively like a witty, friendly human companion"
     )
 }
 
@@ -150,15 +254,16 @@ data class UserSettings(
     val femaleVoicePreferred: Boolean = true,
     val humanAiVoiceEnabled: Boolean = true,
     val voicePersona: VoicePersona = VoicePersona.WARM_SWEET,
-    val speechRate: Float = 0.96f,
-    val speechPitch: Float = 1.05f,
+    val speechRate: Float = 1.02f,
+    val speechPitch: Float = 1.02f,
     val wakeWordEnabled: Boolean = false,
     val wakeWordPhrase: String = RadhaDefaults.WAKE_WORD_PHRASE,
     val callAssistantEnabled: Boolean = false,
     val callApprovalMode: CallApprovalMode = CallApprovalMode.ASK_EVERY_TIME,
     val callAutoAnswerDelaySec: Int = 5,
     val callUseSpeakerphone: Boolean = true,
-    val callGreeting: String = RadhaDefaults.DEFAULT_CALL_GREETING
+    val callGreeting: String = RadhaDefaults.DEFAULT_CALL_GREETING,
+    val userMood: UserMood = UserMood.HAPPY
 )
 
 object RadhaDefaults {

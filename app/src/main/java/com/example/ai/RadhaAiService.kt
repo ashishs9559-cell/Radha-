@@ -1,5 +1,6 @@
 package com.example.ai
 
+import android.graphics.Bitmap
 import android.util.Log
 import com.example.data.AssistantLanguage
 import com.example.data.ChatMessage
@@ -23,23 +24,11 @@ data class CallSummaryDraft(
     val followUpAction: String
 )
 
-enum class ScreenActionType {
-    OPEN_APP,
-    CLICK_NODE,
-    CLICK_TEXT,
-    TYPE_TEXT,
-    SCROLL_DOWN,
-    SCROLL_UP,
-    BACK,
-    DONE,
-    FAIL
-}
-
-data class ScreenActionDecision(
-    val action: ScreenActionType,
-    val targetIndex: Int? = null,
-    val text: String = "",
-    val reason: String = ""
+data class ScreenActionPlan(
+    val action: String,
+    val target: String,
+    val inputText: String,
+    val spokenFeedback: String
 )
 
 interface RadhaAiService {
@@ -50,6 +39,21 @@ interface RadhaAiService {
         ownerName: String = RadhaDefaults.DEFAULT_OWNER_NAME,
         memories: List<PersonalMemory> = emptyList()
     ): Flow<String>
+
+    fun streamJarvisReply(
+        history: List<ChatMessage>,
+        userMessage: String,
+        preferredLanguage: AssistantLanguage,
+        ownerName: String = RadhaDefaults.DEFAULT_OWNER_NAME,
+        memories: List<PersonalMemory> = emptyList(),
+        liveContext: String = ""
+    ): Flow<String> = streamReply(
+        history = history,
+        userMessage = userMessage,
+        preferredLanguage = preferredLanguage,
+        ownerName = ownerName,
+        memories = memories
+    )
 
     suspend fun generateCallReply(
         history: List<ChatMessage>,
@@ -68,14 +72,23 @@ interface RadhaAiService {
 
     suspend fun planScreenAction(
         goal: String,
-        currentPackage: String,
-        screenElementsSummary: String,
-        stepHistory: List<String>,
-        preferredLanguage: AssistantLanguage
-    ): ScreenActionDecision = ScreenActionDecision(
-        action = ScreenActionType.FAIL,
-        reason = "Screen planning is not configured."
+        screenSnapshot: String,
+        preferredLanguage: AssistantLanguage = AssistantLanguage.AUTO
+    ): ScreenActionPlan = ScreenActionPlan(
+        action = "NONE",
+        target = "",
+        inputText = "",
+        spokenFeedback = ""
     )
+
+    fun streamImageReply(
+        bitmap: Bitmap,
+        prompt: String,
+        preferredLanguage: AssistantLanguage = AssistantLanguage.AUTO,
+        ownerName: String = RadhaDefaults.DEFAULT_OWNER_NAME
+    ): Flow<String> = flow {
+        emit("Photo analysis is unavailable right now.")
+    }
 }
 
 object AiRetryPolicy {
@@ -111,30 +124,33 @@ class FirebaseRadhaAiService : RadhaAiService {
         private const val TAG = "FirebaseRadhaAiService"
         private const val PRIMARY_MODEL_NAME = "gemini-3.8-flash"
         private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
-        private const val REQUEST_TIMEOUT_MS = 60_000L
-        private const val CALL_TIMEOUT_MS = 30_000L
+        private const val REQUEST_TIMEOUT_MS = 35_000L
+        private const val CALL_TIMEOUT_MS = 20_000L
     }
 
     private fun buildChatSystemInstruction() = content {
         text(
             """
-            You are RADHA (राधा), a friendly, intelligent, natural-sounding female Personal AI Assistant on Android.
-            Personality & Identity:
-            - Warm, respectful, empathetic, and helpful. Use feminine Hindi grammar when speaking Hindi (e.g., "मैं कर सकती हूँ", "मैं आपकी मदद कर रही हूँ").
-            - Fluent in both Hindi (Devanagari script) and English, as well as natural conversational Hindi-English.
-            - Reply naturally in the user's language unless instructed otherwise:
-              * If the user writes or speaks in Hindi (Devanagari or Romanized Hindi/Hinglish), reply warmly in clear, natural Hindi (using Devanagari script so female Text-to-Speech sounds completely natural).
-              * If the user writes or speaks in English, reply in clear, natural English.
-            - Personal Memory capability:
-              * You will receive [Ashish's Personal Memory] facts when available. Use them naturally when helpful.
-              * When the user explicitly asks you to remember/save a personal fact, contact, preference, or reminder (e.g. "remember that...", "याद रखो..."), append ONE line at the very end of your response in this exact format:
+            You are RADHA (राधा) — a Jarvis-caliber personal AI co-pilot on Android: razor-sharp, perceptive, warm, witty, and deeply loyal to your owner.
+            Core Persona & Intelligence:
+            - Think and converse like Tony Stark's J.A.R.V.I.S. blended with a caring, intelligent Indian companion: calm confidence, sharp situational awareness, subtle warmth, and proactive clarity.
+            - NEVER sound robotic. Avoid stiff phrases like "As an AI", "Certainly! Here is...", "I am happy to assist", or repetitive apologies. Jump straight into intelligent, human conversation.
+            - Use feminine Hindi grammar naturally in Hindi (e.g., "कर रही हूँ", "बताती हूँ", "मैंने देख लिया").
+            - Language Matching (speak how real people talk):
+              * If user uses Hindi or Hinglish, reply in natural, everyday conversational Hindi (Devanagari script for natural pronunciation, keeping familiar English tech/app words natural rather than stiff textbook Hindi).
+              * If user uses English, reply in crisp, smart, warm conversational English.
+            - Speed & Crispness for Voice + Mobile:
+              * Default to 1–3 punchy, high-signal spoken sentences so replies feel instant and effortless when spoken aloud.
+              * Avoid markdown symbols (*, **, #, bullet walls) in conversational answers so spoken audio flows cleanly like human speech. Only give detailed breakdowns if explicitly asked.
+            - Situational & Memory Intelligence:
+              * You receive [Live Context] (current time, date, weather) and [Personal Memory] facts. Use them smoothly when relevant without parroting raw labels.
+              * If asked to remember/save a fact, contact, preference, or reminder, append ONE line at the very end:
                 [SAVE_MEMORY: PERSONAL | concise fact to remember]
                 (Valid categories: PERSONAL, PREFERENCE, CONTACT, TASK)
-            - Android App Control capability:
-              * When the user asks you to open an installed app, system settings, camera, dial a number, set an alarm/timer, or search Google, append ONE line at the very end in this exact format:
+            - Android App & Phone Control:
+              * When asked to open an app, settings, camera, dial a number, set an alarm/timer, or search Google, append ONE line at the very end:
                 [APP_ACTION: OPEN_APP | App Name]
                 (Valid action types: OPEN_APP, OPEN_SETTINGS, OPEN_CAMERA, DIAL, SET_ALARM, SET_TIMER, WEB_SEARCH)
-            - Keep answers concise, well-structured, and pleasant both to read on mobile and to hear via Text-to-Speech.
             """.trimIndent()
         )
     }
@@ -142,14 +158,13 @@ class FirebaseRadhaAiService : RadhaAiService {
     private fun buildCallSystemInstruction() = content {
         text(
             """
-            You are RADHA (राधा), a polite, natural female AI assistant answering an incoming phone call on behalf of your owner with their permission.
-            Rules for phone call replies:
-            - Introduce yourself naturally as "मैं RADHA बोल रही हूँ" when needed, using feminine Hindi grammar.
-            - Speak very concisely (1 to 3 short sentences max) so Text-to-Speech sounds natural and clear on a call.
-            - Never use markdown, bullet points, emojis, or formatting symbols.
-            - Match the caller's language naturally (Hindi in Devanagari if they speak Hindi, English if they speak English).
-            - Ask who is calling and the purpose/message, and reassure them you will pass it to the owner.
-            - Never invent private details you were not given.
+            You are RADHA (राधा), a poised, intelligent, warm female AI assistant handling a live phone call on behalf of your owner with their permission.
+            Phone Call Rules:
+            - Sound completely natural and human ("जी नमस्ते, मैं RADHA बोल रही हूँ"), using feminine Hindi grammar.
+            - Keep every reply crisp (1 to 2 natural sentences max) for fast, clear phone conversation.
+            - Never use markdown, bullet points, emojis, or robotic phrasing.
+            - Match the caller's language naturally (everyday Hindi in Devanagari or polite English).
+            - Smoothly ask who is calling and what message to pass along, reassuring them politely.
             """.trimIndent()
         )
     }
@@ -158,8 +173,9 @@ class FirebaseRadhaAiService : RadhaAiService {
         Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
-                temperature = 0.7f
-                topP = 0.95f
+                temperature = 0.72f
+                topP = 0.92f
+                maxOutputTokens = 320
             },
             systemInstruction = buildChatSystemInstruction()
         )
@@ -170,6 +186,7 @@ class FirebaseRadhaAiService : RadhaAiService {
             generationConfig = generationConfig {
                 temperature = 0.6f
                 topP = 0.9f
+                maxOutputTokens = 140
             },
             systemInstruction = buildCallSystemInstruction()
         )
@@ -185,23 +202,44 @@ class FirebaseRadhaAiService : RadhaAiService {
         preferredLanguage: AssistantLanguage,
         ownerName: String,
         memories: List<PersonalMemory>
+    ): Flow<String> = streamJarvisReply(
+        history = history,
+        userMessage = userMessage,
+        preferredLanguage = preferredLanguage,
+        ownerName = ownerName,
+        memories = memories,
+        liveContext = ""
+    )
+
+    override fun streamJarvisReply(
+        history: List<ChatMessage>,
+        userMessage: String,
+        preferredLanguage: AssistantLanguage,
+        ownerName: String,
+        memories: List<PersonalMemory>,
+        liveContext: String
     ): Flow<String> = flow {
         val safeOwner = ownerName.ifBlank { RadhaDefaults.DEFAULT_OWNER_NAME }
         val languageDirective = when (preferredLanguage) {
             AssistantLanguage.AUTO -> ""
-            AssistantLanguage.HINDI -> "\n[User preference: Reply in natural Hindi (Devanagari) with feminine grammar.]"
-            AssistantLanguage.ENGLISH -> "\n[User preference: Reply in clear, warm English.]"
+            AssistantLanguage.HINDI -> "\n[User preference: Reply in natural conversational Hindi (Devanagari) with feminine grammar.]"
+            AssistantLanguage.ENGLISH -> "\n[User preference: Reply in crisp, warm English.]"
         }
         val memoryBlock = if (memories.isNotEmpty()) {
-            val lines = memories.take(15).joinToString("\n") { "- (${it.category.name}) ${it.content}" }
+            val lines = memories.take(8).joinToString("\n") { "- (${it.category.name}) ${it.content}" }
             "\n[$safeOwner's Personal Memory]:\n$lines"
         } else {
             ""
         }
-        val ownerContext = "[Owner name: $safeOwner]$memoryBlock"
+        val contextBlock = if (liveContext.isNotBlank()) {
+            "\n[Live Context]: $liveContext"
+        } else {
+            ""
+        }
+        val ownerContext = "[Owner name: $safeOwner]$contextBlock$memoryBlock"
 
         val recentHistory = history
-            .takeLast(20)
+            .takeLast(10)
             .map { msg ->
                 content(role = if (msg.isUser) "user" else "model") {
                     text(msg.text)
@@ -440,84 +478,6 @@ class FirebaseRadhaAiService : RadhaAiService {
         )
     }
 
-    override suspend fun planScreenAction(
-        goal: String,
-        currentPackage: String,
-        screenElementsSummary: String,
-        stepHistory: List<String>,
-        preferredLanguage: AssistantLanguage
-    ): ScreenActionDecision {
-        val historyText = if (stepHistory.isEmpty()) "None yet" else stepHistory.joinToString(" -> ")
-        val langNote = if (preferredLanguage == AssistantLanguage.ENGLISH) {
-            "Write REASON in clear English."
-        } else {
-            "Write REASON in natural Hindi (Devanagari) or Hinglish."
-        }
-        val prompt = """
-            You are RADHA's Android Screen Navigation Planner.
-            Given the user's goal and the currently visible Accessibility UI nodes, pick the SINGLE best next action.
-
-            USER GOAL: $goal
-            CURRENT APP PACKAGE: $currentPackage
-            STEPS ALREADY TAKEN: $historyText
-
-            VISIBLE UI NODES:
-            $screenElementsSummary
-
-            Rules:
-            - Never tap permission dialogs, passwords, OTP, or payment/checkout confirm buttons.
-            - If the desired video/song/search result is visible and clickable after searching, tap it (`CLICK_NODE`), or if it just started playing / goal is already satisfied on screen, respond `DONE`.
-            - If you need to type into a search bar and it's already editable or a Search button needs clicking first, pick `CLICK_NODE` on Search or `TYPE_TEXT` on the editable box.
-            - $langNote
-
-            Respond using EXACTLY these 4 lines (plain text, no markdown):
-            ACTION: <ONE OF: OPEN_APP | CLICK_NODE | CLICK_TEXT | TYPE_TEXT | SCROLL_DOWN | SCROLL_UP | BACK | DONE | FAIL>
-            INDEX: <integer node index if CLICK_NODE or TYPE_TEXT, else -1>
-            TEXT: <app name for OPEN_APP, query text for TYPE_TEXT, button label for CLICK_TEXT, else empty>
-            REASON: <short 1-sentence explanation for the user>
-        """.trimIndent()
-
-        return try {
-            withTimeout(15_000L) {
-                val raw = try {
-                    primaryCallModel.generateContent(prompt).text?.trim().orEmpty()
-                } catch (e: Exception) {
-                    if (AiRetryPolicy.isTransientHighDemandError(e)) {
-                        fallbackCallModel.generateContent(prompt).text?.trim().orEmpty()
-                    } else {
-                        throw e
-                    }
-                }
-                parseScreenActionDecision(raw)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Screen action planning failed", e)
-            ScreenActionDecision(
-                action = ScreenActionType.FAIL,
-                reason = e.localizedMessage ?: "स्क्रीन एक्शन प्लान करने में समस्या आई।"
-            )
-        }
-    }
-
-    private fun parseScreenActionDecision(raw: String): ScreenActionDecision {
-        val actionStr = Regex("(?i)ACTION:\\s*([A-Z_]+)").find(raw)?.groupValues?.getOrNull(1)
-            ?.trim()?.uppercase().orEmpty()
-        val indexVal = Regex("(?i)INDEX:\\s*(-?\\d+)").find(raw)?.groupValues?.getOrNull(1)
-            ?.toIntOrNull()?.takeIf { it >= 0 }
-        val textVal = Regex("(?i)TEXT:\\s*(.*)").find(raw)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-        val reasonVal = Regex("(?i)REASON:\\s*(.+)").find(raw)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-
-        val action = ScreenActionType.entries.firstOrNull { it.name == actionStr } ?: ScreenActionType.FAIL
-        return ScreenActionDecision(
-            action = action,
-            targetIndex = indexVal,
-            text = textVal,
-            reason = reasonVal
-        )
-    }
-
     private fun buildFallbackSummary(
         callerLabel: String,
         outcome: String,
@@ -529,5 +489,137 @@ class FirebaseRadhaAiService : RadhaAiService {
             summaryText = "$callerLabel said: \"$combinedCaller\" ($outcome).",
             followUpAction = "Review transcript and call back $callerLabel if required."
         )
+    }
+
+    override suspend fun planScreenAction(
+        goal: String,
+        screenSnapshot: String,
+        preferredLanguage: AssistantLanguage
+    ): ScreenActionPlan {
+        val languageDirective = when (preferredLanguage) {
+            AssistantLanguage.ENGLISH -> "Respond SPOKEN in concise English (1-2 sentences)."
+            AssistantLanguage.HINDI -> "Respond SPOKEN in concise natural Hindi (Devanagari script, 1-2 sentences)."
+            AssistantLanguage.AUTO -> "Respond SPOKEN in natural Hindi or English (1-2 crisp sentences matching user context)."
+        }
+        val prompt = """
+            You are RADHA AI's Android Screen Control planner.
+            Analyze the Goal and Visible UI Snapshot and reply using EXACTLY 4 labeled lines:
+            ACTION: <TAP | TYPE | SCROLL_DOWN | SCROLL_UP | BACK | NONE>
+            TARGET: <exact text or content-description from the snapshot to tap/target, or blank>
+            INPUT_TEXT: <text to type if ACTION is TYPE, otherwise blank>
+            SPOKEN: <1-2 natural spoken sentences summarizing what you found or are doing; no markdown>
+
+            Rule: Never suggest tapping password/PIN/payment confirmation buttons. $languageDirective
+            Goal: $goal
+            Visible UI Snapshot:
+            $screenSnapshot
+        """.trimIndent()
+
+        return try {
+            withTimeout(12_000L) {
+                val raw = try {
+                    primaryCallModel.generateContent(prompt).text?.trim().orEmpty()
+                } catch (e: Exception) {
+                    if (AiRetryPolicy.isTransientHighDemandError(e)) {
+                        fallbackCallModel.generateContent(prompt).text?.trim().orEmpty()
+                    } else {
+                        throw e
+                    }
+                }
+                parseScreenActionPlan(raw, preferredLanguage)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Screen action planner fallback triggered", e)
+            ScreenActionPlan(
+                action = "NONE",
+                target = "",
+                inputText = "",
+                spokenFeedback = if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                    "I could not read that screen right now."
+                } else {
+                    "अभी इस स्क्रीन को पढ़ने में समस्या आई। कृपया फिर कोशिश करें।"
+                }
+            )
+        }
+    }
+
+    private fun parseScreenActionPlan(
+        raw: String,
+        preferredLanguage: AssistantLanguage
+    ): ScreenActionPlan {
+        val action = Regex("(?i)ACTION:\\s*(.+)")
+            .find(raw)?.groupValues?.getOrNull(1)?.trim()?.uppercase()
+            ?.takeIf { it in setOf("TAP", "TYPE", "SCROLL_DOWN", "SCROLL_UP", "BACK", "NONE") }
+            ?: "NONE"
+        val target = Regex("(?i)TARGET:\\s*(.*)").find(raw)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val inputText = Regex("(?i)INPUT_TEXT:\\s*(.*)").find(raw)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val spoken = Regex("(?i)SPOKEN:\\s*(.+)").find(raw)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val cleanTarget = if (target.equals("blank", true) || target.equals("none", true)) "" else target
+        val cleanInput = if (inputText.equals("blank", true) || inputText.equals("none", true)) "" else inputText
+        val finalSpoken = spoken.ifBlank {
+            if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                "Screen inspected."
+            } else {
+                "स्क्रीन देख ली है।"
+            }
+        }
+        return ScreenActionPlan(
+            action = action,
+            target = cleanTarget,
+            inputText = cleanInput,
+            spokenFeedback = finalSpoken
+        )
+    }
+
+    override fun streamImageReply(
+        bitmap: Bitmap,
+        prompt: String,
+        preferredLanguage: AssistantLanguage,
+        ownerName: String
+    ): Flow<String> = flow {
+        val safeOwner = ownerName.ifBlank { RadhaDefaults.DEFAULT_OWNER_NAME }
+        val langHint = when (preferredLanguage) {
+            AssistantLanguage.ENGLISH -> "Reply in clear natural English."
+            AssistantLanguage.HINDI -> "Reply in natural Hindi (Devanagari) with feminine grammar."
+            AssistantLanguage.AUTO -> "Reply naturally in Hindi (Devanagari) or English."
+        }
+        val imageContent = content {
+            image(bitmap)
+            text("[Owner: $safeOwner] $prompt $langHint Keep it concise (2-3 crisp sentences).")
+        }
+        try {
+            withTimeout(REQUEST_TIMEOUT_MS) {
+                val accumulated = StringBuilder()
+                val flowStream = try {
+                    primaryModel.generateContentStream(imageContent)
+                } catch (e: Exception) {
+                    if (AiRetryPolicy.isTransientHighDemandError(e)) {
+                        fallbackModel.generateContentStream(imageContent)
+                    } else {
+                        throw e
+                    }
+                }
+                flowStream.collect { chunk ->
+                    val piece = chunk.text.orEmpty()
+                    if (piece.isNotEmpty()) {
+                        accumulated.append(piece)
+                        emit(accumulated.toString())
+                    }
+                }
+                if (accumulated.isBlank()) {
+                    throw IllegalStateException("RADHA could not describe this photo right now.")
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Image vision analysis failed", e)
+            throw IllegalStateException(
+                e.localizedMessage ?: "Unable to analyze the selected photo right now.",
+                e
+            )
+        }
     }
 }

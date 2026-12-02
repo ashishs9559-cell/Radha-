@@ -2,10 +2,10 @@ package com.example.call
 
 import android.annotation.SuppressLint
 import android.content.Context
-import com.example.accessibility.ScreenAutomationCoordinator
 import com.example.ai.FirebaseRadhaAiService
 import com.example.ai.RadhaAiService
 import com.example.control.AndroidAppController
+import com.example.control.ScreenAutomationCoordinator
 import com.example.data.CallSummaryRepository
 import com.example.data.ChatRepository
 import com.example.data.MemoryRepository
@@ -101,6 +101,7 @@ object RadhaAppGraph {
                 memoryRepository = memoryRepository,
                 overlayManager = overlayManager
             )
+            backgroundVoiceCoordinator.startCollecting()
             initialized = true
         }
     }

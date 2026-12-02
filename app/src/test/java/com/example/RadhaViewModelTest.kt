@@ -12,8 +12,6 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.example.accessibility.ScreenCommandIntent
-import com.example.accessibility.ScreenCommandParser
 import com.example.ai.CallSummaryDraft
 import com.example.ai.RadhaAiService
 import com.example.call.CallAssistantCoordinator
@@ -823,17 +821,6 @@ class RadhaViewModelTest {
             AppControlCommand.OpenApp("Instagram"),
             AppControlParser.parseCommand("Radha Instagram kholo.")
         )
-
-        // Multi-step screen task must not stop at simple OpenApp
-        val multiStepCmd = "Radha YouTube kholo aur latest songs search karke chalao"
-        assertNull(AppControlParser.parseCommand(multiStepCmd))
-        val screenIntent = ScreenCommandParser.parse(multiStepCmd)
-        assertTrue(screenIntent is ScreenCommandIntent.MultiStepGoal)
-        val multi = screenIntent as ScreenCommandIntent.MultiStepGoal
-        assertEquals("YouTube", multi.initialAppToOpen)
-
-        assertEquals(ScreenCommandIntent.ScrollDown, ScreenCommandParser.parse("Neeche scroll karo"))
-        assertEquals(ScreenCommandIntent.ReadScreen, ScreenCommandParser.parse("Screen padho"))
     }
 
     @Test

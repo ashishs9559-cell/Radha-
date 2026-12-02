@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -47,7 +46,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -312,63 +310,6 @@ fun RadhaOrb(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "radha_orb_anim")
-
-    val primaryRotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = when (orbState) {
-                    OrbState.THINKING -> 2600
-                    OrbState.LISTENING -> 4200
-                    OrbState.SPEAKING -> 4800
-                    else -> 9000
-                },
-                easing = LinearEasing
-            ),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "primary_rotation"
-    )
-
-    val counterRotation by infiniteTransition.animateFloat(
-        initialValue = 360f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = when (orbState) {
-                    OrbState.THINKING -> 3500
-                    OrbState.LISTENING -> 5600
-                    else -> 12500
-                },
-                easing = LinearEasing
-            ),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "counter_rotation"
-    )
-
-    val breathPhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "breath_phase"
-    )
-
-    val wavePhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wave_phase"
-    )
-
     val smoothedRms by animateFloatAsState(
         targetValue = rmsLevel.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 100),
@@ -413,18 +354,18 @@ fun RadhaOrb(
                 onClick = onClick
             )
     ) {
-        // 1. Background Ambient Glow + Outer Halo behind Avatar
+        // 1. Soft Ambient Backlight Halo behind Hologram
         Canvas(modifier = Modifier.fillMaxSize()) {
             val minDim = minOf(this.size.width, this.size.height)
             val center = Offset(this.size.width / 2f, this.size.height / 2f)
-            val haloRadius = minDim * 0.50f
+            val haloRadius = minDim * 0.49f
 
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        RoyalBlueAura.copy(alpha = 0.42f + smoothedRms * 0.16f),
-                        leftRingAccent.copy(alpha = 0.24f),
-                        rightRingAccent.copy(alpha = 0.16f),
+                        RoyalBlueAura.copy(alpha = 0.36f + smoothedRms * 0.12f),
+                        leftRingAccent.copy(alpha = 0.20f),
+                        rightRingAccent.copy(alpha = 0.14f),
                         Color.Transparent
                     ),
                     center = center,
@@ -435,38 +376,38 @@ fun RadhaOrb(
             )
         }
 
-        // 2. Realistic 3D Half-Body Female Avatar with Blinking, Head Motion & Lip-Sync
-        val avatarContainerSize = size * 0.80f
+        // 2. Cute 3D Hologram Girl inside the circular chamber
+        val hologramContainerSize = size * 0.84f
         Box(
             contentAlignment = Alignment.BottomCenter,
             modifier = Modifier
-                .size(avatarContainerSize)
+                .size(hologramContainerSize)
                 .clip(CircleShape)
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            MidnightNavy.copy(alpha = 0.85f),
-                            DeepNavy.copy(alpha = 0.95f)
+                            MidnightNavy.copy(alpha = 0.78f),
+                            DeepNavy.copy(alpha = 0.94f)
                         )
                     )
                 )
         ) {
-            Radha3dHalfBodyAvatar(
+            Radha3dHologram(
                 orbState = orbState,
                 rmsLevel = rmsLevel,
                 contentDescription = stringResource(R.string.brand_name_short),
                 modifier = Modifier
-                    .size(avatarContainerSize * 0.98f)
-                    .offset(y = (size * 0.055f))
+                    .size(hologramContainerSize * 0.96f)
+                    .offset(y = (size * 0.04f))
             )
-            // Subtle inner radial rim vignette so the 3D half-body blends organically into the neon ring
+            // Subtle inner radial rim vignette so the 3D hologram blends cleanly into the border
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val r = minOf(this.size.width, this.size.height) / 2f
                 val c = Offset(this.size.width / 2f, this.size.height / 2f)
                 drawCircle(
                     brush = Brush.radialGradient(
                         0.74f to Color.Transparent,
-                        0.93f to MidnightNavy.copy(alpha = 0.42f),
+                        0.93f to MidnightNavy.copy(alpha = 0.40f),
                         1.0f to DeepNavy.copy(alpha = 0.85f),
                         center = c,
                         radius = r
@@ -477,21 +418,11 @@ fun RadhaOrb(
             }
         }
 
-        // 3. Glowing Blue & Purple Circular Waveform Rings + Equalizer Dots + Sparkles
+        // 3. Clean Static Circular Neon Frame
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val canvasWidth = this.size.width
-            val canvasHeight = this.size.height
-            val center = Offset(canvasWidth / 2f, canvasHeight / 2f)
-            val minDim = minOf(canvasWidth, canvasHeight)
-
-            val reactiveBoost = when (orbState) {
-                OrbState.LISTENING -> 0.015f + smoothedRms * 0.025f
-                OrbState.SPEAKING -> 0.012f + breathPhase * 0.018f
-                OrbState.THINKING -> 0.014f
-                else -> breathPhase * 0.006f
-            }
-
-            val ringRadius = minDim * (0.415f + reactiveBoost)
+            val minDim = minOf(this.size.width, this.size.height)
+            val center = Offset(this.size.width / 2f, this.size.height / 2f)
+            val ringRadius = minDim * 0.422f
             val ringSweepColors = listOf(
                 rightRingAccent,
                 MagentaGlow,
@@ -502,133 +433,19 @@ fun RadhaOrb(
                 rightRingAccent
             )
 
-            // Outer soft glowing ring aura
             drawCircle(
                 brush = Brush.sweepGradient(colors = ringSweepColors, center = center),
                 radius = ringRadius,
                 center = center,
-                alpha = 0.34f + breathPhase * 0.14f,
-                style = Stroke(width = minDim * 0.048f)
+                alpha = 0.30f,
+                style = Stroke(width = minDim * 0.036f)
             )
-
-            // Main bright glowing neon ring
             drawCircle(
                 brush = Brush.sweepGradient(colors = ringSweepColors, center = center),
                 radius = ringRadius,
                 center = center,
-                style = Stroke(width = minDim * 0.016f)
+                style = Stroke(width = minDim * 0.014f)
             )
-
-            // Sharp white-hot specular highlight arc on the left-top & right-bottom
-            drawArc(
-                brush = Brush.sweepGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        Color.White.copy(alpha = 0.88f),
-                        leftRingAccent.copy(alpha = 0.9f),
-                        Color.Transparent
-                    ),
-                    center = center
-                ),
-                startAngle = 145f + primaryRotation * 0.35f,
-                sweepAngle = 110f,
-                useCenter = false,
-                topLeft = Offset(center.x - ringRadius, center.y - ringRadius),
-                size = Size(ringRadius * 2f, ringRadius * 2f),
-                style = Stroke(width = minDim * 0.008f, cap = StrokeCap.Round)
-            )
-
-            // Dotted Circular Audio Equalizer inside the main ring (72 radial ticks)
-            val dotRingRadius = minDim * 0.382f
-            val dotCount = 72
-            for (i in 0 until dotCount) {
-                val angleDeg = (i * (360f / dotCount))
-                val angleRad = (angleDeg * PI / 180.0).toFloat()
-                val harmonic = abs(
-                    sin(angleRad * 4f + wavePhase) * 0.6f +
-                        cos(angleRad * 7f - wavePhase * 1.4f) * 0.4f
-                )
-                val barOutward = when (orbState) {
-                    OrbState.LISTENING -> minDim * (0.004f + harmonic * (0.012f + smoothedRms * 0.026f))
-                    OrbState.SPEAKING -> minDim * (0.004f + harmonic * (0.014f + breathPhase * 0.014f))
-                    OrbState.THINKING -> minDim * (0.005f + harmonic * 0.012f)
-                    else -> minDim * (0.002f + harmonic * 0.005f)
-                }
-
-                val isRightHalf = cos(angleRad) > 0f
-                val tickColor = if (isRightHalf) {
-                    rightRingAccent.copy(alpha = 0.65f + harmonic * 0.35f)
-                } else {
-                    leftRingAccent.copy(alpha = 0.65f + harmonic * 0.35f)
-                }
-
-                val start = Offset(
-                    x = center.x + cos(angleRad) * (dotRingRadius - barOutward * 0.35f),
-                    y = center.y + sin(angleRad) * (dotRingRadius - barOutward * 0.35f)
-                )
-                val end = Offset(
-                    x = center.x + cos(angleRad) * (dotRingRadius + barOutward),
-                    y = center.y + sin(angleRad) * (dotRingRadius + barOutward)
-                )
-
-                drawLine(
-                    color = tickColor,
-                    start = start,
-                    end = end,
-                    strokeWidth = minDim * 0.008f,
-                    cap = StrokeCap.Round
-                )
-            }
-
-            // Outer concentric counter-rotating orbital trace arcs
-            val outerTraceRadius = minDim * 0.462f
-            drawArc(
-                brush = Brush.sweepGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        leftRingAccent.copy(alpha = 0.65f),
-                        Color.Transparent,
-                        rightRingAccent.copy(alpha = 0.65f),
-                        Color.Transparent
-                    ),
-                    center = center
-                ),
-                startAngle = counterRotation,
-                sweepAngle = 290f,
-                useCenter = false,
-                topLeft = Offset(center.x - outerTraceRadius, center.y - outerTraceRadius),
-                size = Size(outerTraceRadius * 2f, outerTraceRadius * 2f),
-                style = Stroke(width = minDim * 0.005f, cap = StrokeCap.Round)
-            )
-
-            // Reactive sonar wave ring when actively listening or speaking
-            if (orbState == OrbState.LISTENING || orbState == OrbState.SPEAKING) {
-                val pulseRadius = ringRadius * (1.05f + breathPhase * 0.11f + smoothedRms * 0.05f)
-                val pulseAlpha = (0.42f - breathPhase * 0.32f).coerceAtLeast(0.06f)
-                drawCircle(
-                    color = leftRingAccent.copy(alpha = pulseAlpha),
-                    radius = pulseRadius,
-                    center = center,
-                    style = Stroke(width = minDim * 0.007f)
-                )
-            }
-
-            // Orbiting starlight flare nodes around the perimeter
-            for (idx in 0..3) {
-                val flareAngle = Math.toRadians((primaryRotation + idx * 90f).toDouble())
-                val fx = center.x + (cos(flareAngle) * ringRadius).toFloat()
-                val fy = center.y + (sin(flareAngle) * ringRadius).toFloat()
-                val flareColor = if (idx % 2 == 0) leftRingAccent else MagentaGlow
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color.White, flareColor, Color.Transparent),
-                        center = Offset(fx, fy),
-                        radius = minDim * 0.032f
-                    ),
-                    radius = minDim * 0.032f,
-                    center = Offset(fx, fy)
-                )
-            }
         }
     }
 }

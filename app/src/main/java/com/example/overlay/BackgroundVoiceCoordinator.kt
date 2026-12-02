@@ -5,12 +5,13 @@ import android.content.Intent
 import android.util.Log
 import com.example.MainActivity
 import com.example.R
-import com.example.accessibility.ScreenAutomationCoordinator
 import com.example.ai.RadhaAiService
 import com.example.call.CallAssistantCoordinator
+import com.example.call.CallNotificationHelper
 import com.example.control.AndroidAppController
 import com.example.control.AppControlCommand
 import com.example.control.AppControlParser
+import com.example.control.ScreenAutomationCoordinator
 import com.example.data.AssistantLanguage
 import com.example.data.ChatRepository
 import com.example.data.MemoryCategory
@@ -44,18 +45,23 @@ class BackgroundVoiceCoordinator(
     private val settingsRepository: SettingsRepository,
     private val aiService: RadhaAiService,
     private val appController: AndroidAppController,
-    private val screenAutomationCoordinator: ScreenAutomationCoordinator? = null,
     private val voiceInputManager: VoiceInputManager,
     private val ttsManager: TextToSpeechManager,
     private val wakeWordManager: WakeWordManager,
     private val callAssistantCoordinator: CallAssistantCoordinator,
     private val memoryRepository: MemoryRepository,
-    val overlayManager: RadhaFloatingOverlayManager
+    val overlayManager: RadhaFloatingOverlayManager,
+    private val screenAutomationCoordinator: ScreenAutomationCoordinator? = null
 ) {
 
     companion object {
         private const val TAG = "BgVoiceCoordinator"
         private const val AUTO_MINIMIZE_DELAY_MS = 7_500L
+        private const val MAX_CONVERSATION_TURNS = 3
+        private val GOODBYE_REGEX = Regex(
+            pattern = "^\\s*(?:bye|bye\\s+bye|goodbye|bas|band\\s+karo|chup|stop|thank\\s+you|thanks|ok\\s+thanks|धन्यवाद|बंद\\s+करो|बस)\\s*[.!?।]*\\s*$",
+            options = setOf(RegexOption.IGNORE_CASE)
+        )
         private val SAVE_MEMORY_REGEX = Regex(
             pattern = "\\[SAVE_MEMORY:\\s*([A-Z_]+)\\s*\\|\\s*(.+?)\\]",
             options = setOf(RegexOption.IGNORE_CASE)
@@ -91,6 +97,14 @@ class BackgroundVoiceCoordinator(
             activeTurnJob?.cancel()
             autoMinimizeJob?.cancel()
             overlayManager.hide()
+        } else {
+            startCollecting()
+            scope.launch {
+                val settings = settingsRepository.settings.first()
+                if (settings.wakeWordEnabled) {
+                    wakeWordManager.resumeIfArmed(settings.language)
+                }
+            }
         }
     }
 
@@ -170,7 +184,7 @@ class BackgroundVoiceCoordinator(
             voiceInputManager.stopListening()
 
             val greetingDisplay = appContext.getString(R.string.overlay_greeting_display)
-            val greetingSpoken = appContext.getString(R.string.overlay_greeting_spoken)
+            val greetingSpoken = "जी ${settings.ownerName}, बताइए?"
 
             if (overlayManager.canDrawOverlays()) {
                 overlayManager.showExpanded(
@@ -186,6 +200,13 @@ class BackgroundVoiceCoordinator(
                     },
                     transcriptPreview = initialCommand.orEmpty()
                 )
+            } else {
+                val bannerText = if (initialCommand.isNullOrBlank()) {
+                    "Listening for your command • Tap to open RADHA"
+                } else {
+                    initialCommand
+                }
+                CallNotificationHelper.showWakeActivatedNotification(appContext, bannerText)
             }
 
             try {
@@ -201,7 +222,7 @@ class BackgroundVoiceCoordinator(
                         )
                         ttsManager.speakAndAwait(
                             text = greetingSpoken,
-                            preferredLanguage = AssistantLanguage.HINDI,
+                            preferredLanguage = settings.language,
                             femalePreferred = settings.femaleVoicePreferred,
                             speechRate = settings.speechRate,
                             speechPitch = settings.speechPitch,
@@ -279,7 +300,6 @@ class BackgroundVoiceCoordinator(
                 }
 
                 val sessionId = chatRepository.ensureInitialSession()
-                val historySnapshot = chatRepository.observeMessages(sessionId).first()
                 chatRepository.addUserMessage(sessionId, spokenCommand)
 
                 // 2b. Security Confirmation Guard for sensitive / irreversible actions
@@ -298,7 +318,7 @@ class BackgroundVoiceCoordinator(
                         femalePreferred = settings.femaleVoicePreferred,
                         speechRate = settings.speechRate,
                         speechPitch = settings.speechPitch,
-                        humanAiVoice = settings.humanAiVoiceEnabled,
+                        humanAiVoice = false,
                         voicePersona = settings.voicePersona
                     )
                     overlayManager.updateStatus(
@@ -325,7 +345,7 @@ class BackgroundVoiceCoordinator(
                             femalePreferred = settings.femaleVoicePreferred,
                             speechRate = settings.speechRate,
                             speechPitch = settings.speechPitch,
-                            humanAiVoice = settings.humanAiVoiceEnabled,
+                            humanAiVoice = false,
                             voicePersona = settings.voicePersona
                         )
                         overlayManager.updateStatus(
@@ -338,8 +358,11 @@ class BackgroundVoiceCoordinator(
                     }
                 }
 
-                // 3. Direct Android App / Settings / Flashlight / Volume command
-                val directResult = appController.tryHandleDirectCommand(spokenCommand)
+                // 3. Multi-step AI Screen Control & Direct Android App Control command
+                val directResult = screenAutomationCoordinator?.tryHandleScreenCommand(
+                    rawInput = spokenCommand,
+                    preferredLanguage = settings.language
+                ) ?: appController.tryHandleDirectCommand(spokenCommand)
                 if (directResult != null && directResult.handled) {
                     val savedId = chatRepository.addAssistantMessage(sessionId, directResult.feedbackMessage)
                     overlayManager.updateStatus(
@@ -367,96 +390,179 @@ class BackgroundVoiceCoordinator(
                     return@launch
                 }
 
-                // 3b. Accessibility AI Screen Control (multi-step / scroll / tap / read screen)
-                val screenResult = screenAutomationCoordinator?.tryHandleScreenCommand(
-                    rawInput = spokenCommand,
-                    language = settings.language,
-                    onStepProgress = { stepMsg ->
+                // 4. Conversational / AI voice loop directly on Home Screen popup (up to MAX_CONVERSATION_TURNS)
+                var currentQuery = spokenCommand
+                var lastSpokenReply = ""
+
+                for (turn in 0 until MAX_CONVERSATION_TURNS) {
+                    if (turn > 0) {
+                        if (overlayManager.state.value.mode == FloatingOverlayMode.HIDDEN &&
+                            overlayManager.canDrawOverlays()
+                        ) {
+                            userClosedOverlay = true
+                            break
+                        }
+
                         overlayManager.updateStatus(
-                            orbState = OrbState.THINKING,
-                            statusText = stepMsg,
-                            transcriptPreview = spokenCommand,
+                            orbState = OrbState.LISTENING,
+                            statusText = appContext.getString(R.string.listening_hint),
+                            transcriptPreview = lastSpokenReply,
                             rmsLevel = 0f
                         )
+
+                        val followRmsCollector = launch {
+                            voiceInputManager.state.collect { voiceState ->
+                                overlayManager.updateStatus(
+                                    orbState = OrbState.LISTENING,
+                                    rmsLevel = voiceState.rmsDb,
+                                    transcriptPreview = voiceState.partialTranscript
+                                )
+                            }
+                        }
+
+                        val followUpResult = try {
+                            voiceInputManager.listenOnce(
+                                language = settings.language,
+                                timeoutMs = 5_800L
+                            )
+                        } finally {
+                            followRmsCollector.cancel()
+                        }
+
+                        val nextText = followUpResult.getOrNull()?.trim().orEmpty()
+                        if (nextText.isBlank()) {
+                            overlayManager.updateStatus(
+                                orbState = OrbState.IDLE,
+                                statusText = lastSpokenReply,
+                                transcriptPreview = "",
+                                rmsLevel = 0f
+                            )
+                            break
+                        }
+
+                        if (GOODBYE_REGEX.matches(nextText)) {
+                            val byeReply = "ठीक है, जब बात करनी हो 'Hey AI' या 'Hey RADHA' बोलें!"
+                            chatRepository.addUserMessage(sessionId, nextText)
+                            val savedByeId = chatRepository.addAssistantMessage(sessionId, byeReply)
+                            overlayManager.updateStatus(
+                                orbState = OrbState.SPEAKING,
+                                statusText = byeReply,
+                                transcriptPreview = "",
+                                rmsLevel = 0f
+                            )
+                            ttsManager.speakAndAwait(
+                                text = byeReply,
+                                messageId = savedByeId,
+                                preferredLanguage = AssistantLanguage.HINDI,
+                                femalePreferred = settings.femaleVoicePreferred,
+                                speechRate = settings.speechRate,
+                                speechPitch = settings.speechPitch,
+                                humanAiVoice = settings.humanAiVoiceEnabled,
+                                voicePersona = settings.voicePersona
+                            )
+                            overlayManager.updateStatus(
+                                orbState = OrbState.IDLE,
+                                statusText = byeReply,
+                                transcriptPreview = "",
+                                rmsLevel = 0f
+                            )
+                            break
+                        }
+
+                        // Handle if follow-up turn is an app/screen command
+                        val followAppCmd = screenAutomationCoordinator?.tryHandleScreenCommand(
+                            rawInput = nextText,
+                            preferredLanguage = settings.language
+                        ) ?: appController.tryHandleDirectCommand(nextText)
+                        if (followAppCmd != null && followAppCmd.handled) {
+                            chatRepository.addUserMessage(sessionId, nextText)
+                            val savedId = chatRepository.addAssistantMessage(sessionId, followAppCmd.feedbackMessage)
+                            overlayManager.updateStatus(
+                                orbState = if (followAppCmd.success) OrbState.SPEAKING else OrbState.ERROR,
+                                statusText = followAppCmd.feedbackMessage,
+                                transcriptPreview = nextText,
+                                rmsLevel = 0f
+                            )
+                            ttsManager.speakAndAwait(
+                                text = followAppCmd.feedbackMessage,
+                                messageId = savedId,
+                                preferredLanguage = settings.language,
+                                femalePreferred = settings.femaleVoicePreferred,
+                                speechRate = settings.speechRate,
+                                speechPitch = settings.speechPitch,
+                                humanAiVoice = settings.humanAiVoiceEnabled,
+                                voicePersona = settings.voicePersona
+                            )
+                            overlayManager.updateStatus(
+                                orbState = OrbState.IDLE,
+                                statusText = followAppCmd.feedbackMessage,
+                                transcriptPreview = ""
+                            )
+                            break
+                        }
+
+                        chatRepository.addUserMessage(sessionId, nextText)
+                        currentQuery = nextText
                     }
-                )
-                if (screenResult != null && screenResult.handled) {
-                    val savedId = chatRepository.addAssistantMessage(sessionId, screenResult.feedbackMessage)
+
                     overlayManager.updateStatus(
-                        orbState = if (screenResult.success) OrbState.SPEAKING else OrbState.ERROR,
-                        statusText = screenResult.feedbackMessage,
-                        transcriptPreview = spokenCommand,
+                        orbState = OrbState.THINKING,
+                        statusText = appContext.getString(R.string.status_thinking),
+                        transcriptPreview = currentQuery,
                         rmsLevel = 0f
                     )
-                    ttsManager.speakAndAwait(
-                        text = screenResult.feedbackMessage,
-                        messageId = savedId,
+
+                    val latestHistory = chatRepository.observeMessages(sessionId).first()
+                    val recentMemories = memoryRepository.getRecentMemories(12)
+                    val liveNow = java.text.SimpleDateFormat(
+                        "EEEE, dd MMM yyyy, hh:mm a",
+                        java.util.Locale.ENGLISH
+                    ).format(java.util.Date())
+                    var rawResponse = ""
+                    aiService.streamJarvisReply(
+                        history = latestHistory,
+                        userMessage = currentQuery,
                         preferredLanguage = settings.language,
-                        femalePreferred = settings.femaleVoicePreferred,
-                        speechRate = settings.speechRate,
-                        speechPitch = settings.speechPitch,
-                        humanAiVoice = settings.humanAiVoiceEnabled,
-                        voicePersona = settings.voicePersona
-                    )
-                    overlayManager.updateStatus(
-                        orbState = OrbState.IDLE,
-                        statusText = screenResult.feedbackMessage,
-                        transcriptPreview = ""
-                    )
-                    scheduleAutoMinimizeIfIdle()
-                    return@launch
-                }
+                        ownerName = settings.ownerName,
+                        memories = recentMemories,
+                        liveContext = "Current time: $liveNow"
+                    ).collect { partial ->
+                        rawResponse = partial
+                    }
 
-                // 4. Conversational / AI query answered directly on Home Screen
-                overlayManager.updateStatus(
-                    orbState = OrbState.THINKING,
-                    statusText = appContext.getString(R.string.status_thinking),
-                    transcriptPreview = spokenCommand,
-                    rmsLevel = 0f
-                )
-
-                val recentMemories = memoryRepository.getRecentMemories(12)
-                var rawResponse = ""
-                aiService.streamReply(
-                    history = historySnapshot,
-                    userMessage = spokenCommand,
-                    preferredLanguage = settings.language,
-                    ownerName = settings.ownerName,
-                    memories = recentMemories
-                ).collect { partial ->
-                    rawResponse = partial
-                }
-
-                val cleanResponse = processDirectivesAndStrip(rawResponse)
-                if (cleanResponse.isNotBlank()) {
-                    val savedId = chatRepository.addAssistantMessage(sessionId, cleanResponse)
-                    overlayManager.updateStatus(
-                        orbState = OrbState.SPEAKING,
-                        statusText = cleanResponse,
-                        transcriptPreview = "",
-                        rmsLevel = 0f
-                    )
-                    ttsManager.speakAndAwait(
-                        text = cleanResponse,
-                        messageId = savedId,
-                        preferredLanguage = settings.language,
-                        femalePreferred = settings.femaleVoicePreferred,
-                        speechRate = settings.speechRate,
-                        speechPitch = settings.speechPitch,
-                        humanAiVoice = settings.humanAiVoiceEnabled,
-                        voicePersona = settings.voicePersona
-                    )
-                    overlayManager.updateStatus(
-                        orbState = OrbState.IDLE,
-                        statusText = cleanResponse,
-                        transcriptPreview = ""
-                    )
-                } else {
-                    overlayManager.updateStatus(
-                        orbState = OrbState.ERROR,
-                        statusText = "Kuch samasya aayi. Dobara bolein.",
-                        transcriptPreview = ""
-                    )
+                    val cleanResponse = processDirectivesAndStrip(rawResponse)
+                    if (cleanResponse.isNotBlank()) {
+                        lastSpokenReply = cleanResponse
+                        val savedId = chatRepository.addAssistantMessage(sessionId, cleanResponse)
+                        overlayManager.updateStatus(
+                            orbState = OrbState.SPEAKING,
+                            statusText = cleanResponse,
+                            transcriptPreview = "",
+                            rmsLevel = 0f
+                        )
+                        ttsManager.speakAndAwait(
+                            text = cleanResponse,
+                            messageId = savedId,
+                            preferredLanguage = settings.language,
+                            femalePreferred = settings.femaleVoicePreferred,
+                            speechRate = settings.speechRate,
+                            speechPitch = settings.speechPitch,
+                            humanAiVoice = settings.humanAiVoiceEnabled,
+                            voicePersona = settings.voicePersona
+                        )
+                        overlayManager.updateStatus(
+                            orbState = OrbState.IDLE,
+                            statusText = cleanResponse,
+                            transcriptPreview = ""
+                        )
+                    } else {
+                        overlayManager.updateStatus(
+                            orbState = OrbState.ERROR,
+                            statusText = "Kuch samasya aayi. Dobara bolein.",
+                            transcriptPreview = ""
+                        )
+                        break
+                    }
                 }
                 scheduleAutoMinimizeIfIdle()
             } catch (e: CancellationException) {

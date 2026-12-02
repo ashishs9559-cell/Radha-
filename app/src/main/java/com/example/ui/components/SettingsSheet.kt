@@ -80,6 +80,7 @@ fun SettingsBottomSheet(
     onOpenOverlaySettings: () -> Unit = {},
     onOpenBatterySettings: () -> Unit = {},
     onOpenAccessibilitySettings: () -> Unit = {},
+    onOpenAppInfoSettings: () -> Unit = {},
     onLanguageChange: (AssistantLanguage) -> Unit,
     onHumanAiVoiceChange: (Boolean) -> Unit = {},
     onVoicePersonaChange: (VoicePersona) -> Unit = {},
@@ -229,7 +230,7 @@ fun SettingsBottomSheet(
                             )
                             Text(
                                 text = if (isWakeWordListening) {
-                                    "Active now — say \"Hey RADHA\" or \"हे राधा\""
+                                    "Active now — say \"Hey AI\" or \"Hey RADHA\""
                                 } else {
                                     stringResource(R.string.settings_wake_desc)
                                 },
@@ -342,44 +343,67 @@ fun SettingsBottomSheet(
                     HorizontalDivider(color = GlassBorder.copy(alpha = 0.15f))
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Accessibility AI Screen Control Row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.accessibility_permission_title),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = StarlightWhite
-                            )
-                            Text(
-                                text = if (isAccessibilityEnabled) {
-                                    stringResource(R.string.accessibility_permission_active)
-                                } else {
-                                    stringResource(R.string.accessibility_permission_inactive)
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (isAccessibilityEnabled) EmeraldPulse else SoftSlate
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        OutlinedButton(
-                            onClick = onOpenAccessibilitySettings,
-                            shape = CircleShape,
-                            border = BorderStroke(
-                                1.dp,
-                                if (isAccessibilityEnabled) EmeraldPulse.copy(alpha = 0.55f) else ElectricCyan.copy(alpha = 0.55f)
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = if (isAccessibilityEnabled) EmeraldPulse else ElectricCyan
-                            ),
-                            modifier = Modifier.testTag("settings_accessibility_button")
+                    // AI Screen Control (Accessibility Service + Android 13+ Restricted Setting helper)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = stringResource(R.string.screen_control_title),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = StarlightWhite
+                        )
+                        Text(
+                            text = if (isAccessibilityEnabled) {
+                                stringResource(R.string.screen_control_active)
+                            } else {
+                                stringResource(R.string.screen_control_inactive)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isAccessibilityEnabled) EmeraldPulse else CoralError
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            OutlinedButton(
+                                onClick = onOpenAccessibilitySettings,
+                                shape = CircleShape,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isAccessibilityEnabled) EmeraldPulse.copy(alpha = 0.6f) else ElectricCyan.copy(alpha = 0.55f)
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = if (isAccessibilityEnabled) EmeraldPulse else ElectricCyan
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_accessibility_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.screen_control_enable_button),
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onOpenAppInfoSettings,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, LuminousViolet.copy(alpha = 0.55f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = StarlightWhite),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_app_info_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.screen_control_app_info_button),
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                        if (!isAccessibilityEnabled) {
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = if (isAccessibilityEnabled) "Active" else stringResource(R.string.accessibility_open_settings),
-                                style = MaterialTheme.typography.labelMedium
+                                text = stringResource(R.string.screen_control_restricted_hint),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SoftSlate
                             )
                         }
                     }

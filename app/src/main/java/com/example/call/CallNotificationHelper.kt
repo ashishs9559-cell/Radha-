@@ -209,12 +209,39 @@ object CallNotificationHelper {
         return NotificationCompat.Builder(context, CHANNEL_WAKE_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(context.getString(R.string.status_wake_armed))
-            .setContentText("Say \"Hey RADHA\" on Home Screen • Tap to open")
+            .setContentText("Say \"Hey AI\" or \"Hey RADHA\" on Home Screen • Tap to open")
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setContentIntent(openAppIntent)
             .addAction(0, context.getString(R.string.wake_pause_action), pauseIntent)
             .build()
+    }
+
+    fun showWakeActivatedNotification(context: Context, subtitle: String) {
+        if (!canPostNotifications(context)) return
+        ensureChannels(context)
+
+        val openAppIntent = PendingIntent.getActivity(
+            context,
+            302,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_PROMPT_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("RADHA AI Active")
+            .setContentText(subtitle)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setTimeoutAfter(12_000L)
+            .setContentIntent(openAppIntent)
+            .build()
+
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager?.notify(4004, notification)
     }
 
     private fun canPostNotifications(context: Context): Boolean {

@@ -54,7 +54,7 @@ object AppControlParser {
 
     private val TRAILING_PUNCTUATION_REGEX = Regex("[\\s.!?।,]+$")
     private val LEADING_WAKE_PREFIX_REGEX = Regex(
-        pattern = "^\\s*(?:hey\\s+radha|ok\\s+radha|radha|हे\\s+राधा|राधा|please|कृपया)[\\s,.:-]+",
+        pattern = "^\\s*(?:hey\\s+(?:radha|a\\.?\\s*i\\.?|ai)|ok\\s+(?:radha|ai)|radha|हे\\s+(?:राधा|ए\\s*आई|एआई)|राधा|please|कृपया)[\\s,.:-]+",
         options = setOf(RegexOption.IGNORE_CASE)
     )
     private val COMPOUND_CONNECTOR_REGEX = Regex(
@@ -121,17 +121,11 @@ object AppControlParser {
         return cleaned
     }
 
-    fun isCompoundScreenTask(rawInput: String): Boolean {
-        val text = stripLeadingWakePrefix(rawInput)
-        return COMPOUND_CONNECTOR_REGEX.containsMatchIn(text)
-    }
-
     fun parseCommand(rawInput: String): AppControlCommand? {
         val text = stripLeadingWakePrefix(rawInput)
         if (text.isEmpty()) return null
 
-        // Compound multi-step requests (e.g., "YouTube kholo aur latest songs search karke chalao")
-        // are routed to ScreenAutomationCoordinator rather than ending after app launch.
+        // Compound multi-step requests are passed through to Gemini instead of truncating at app launch.
         if (COMPOUND_CONNECTOR_REGEX.containsMatchIn(text)) {
             return null
         }
@@ -218,8 +212,6 @@ object AppControlParser {
                     AppControlCommand.OpenSettings("display")
                 normalized.contains("sound") || normalized.contains("volume") ->
                     AppControlCommand.OpenSettings("sound")
-                normalized.contains("accessibility") ->
-                    AppControlCommand.OpenSettings("accessibility")
                 normalized.contains("location") || normalized.contains("gps") ->
                     AppControlCommand.OpenSettings("location")
                 normalized == "settings" || normalized == "setting" || normalized == "सेटिंग्स" ->
@@ -444,7 +436,6 @@ class AndroidAppController(private val context: Context) {
                     "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
                     "display" -> Settings.ACTION_DISPLAY_SETTINGS
                     "sound" -> Settings.ACTION_SOUND_SETTINGS
-                    "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
                     "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
                     else -> Settings.ACTION_SETTINGS
                 }

@@ -59,7 +59,6 @@ class WakeWordService : Service() {
     }
 
     override fun onDestroy() {
-        RadhaAppGraph.backgroundVoiceCoordinator.shutdown()
         RadhaAppGraph.wakeWordManager.stop()
         serviceScope.cancel()
         super.onDestroy()
