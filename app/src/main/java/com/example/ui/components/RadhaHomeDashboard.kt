@@ -83,6 +83,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -304,6 +305,13 @@ fun RadhaNeonHomeHeader(
     }
 }
 
+fun resolveGreetingForHour(hourOfDay: Int): String = when (hourOfDay) {
+    in 4..11 -> "Good Morning"
+    in 12..16 -> "Good Afternoon"
+    in 17..20 -> "Good Evening"
+    else -> "Good Night"
+}
+
 @Composable
 fun GreetingAndReadyRow(
     ownerName: String,
@@ -315,14 +323,18 @@ fun GreetingAndReadyRow(
     callSummaryCount: Int = 0,
     onOpenCallSummaries: () -> Unit = {}
 ) {
-    val cleanOwner = ownerName.ifBlank { "Ashish" }
-    val greetingWord = remember {
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        when (hour) {
-            in 4..11 -> "Good Morning"
-            in 12..16 -> "Good Afternoon"
-            else -> "Good Evening"
+    val cleanOwner = ownerName.trim().ifBlank { "Ashish" }
+    var currentHour by remember {
+        mutableStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
+    }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            delay(30_000L)
         }
+    }
+    val greetingWord = remember(currentHour) {
+        resolveGreetingForHour(currentHour)
     }
 
     val liveDotColor = when (orbState) {

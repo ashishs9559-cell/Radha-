@@ -151,7 +151,8 @@ data class PersonalMemory(
     val id: Long = 0,
     val content: String,
     val category: MemoryCategory = MemoryCategory.PERSONAL,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val remindAtMillis: Long? = null
 )
 
 data class CallSummary(
@@ -230,19 +231,19 @@ enum class VoicePersona(
     val stylePrompt: String
 ) {
     WARM_SWEET(
-        geminiVoiceName = "Sulafat",
-        label = "Warm & Sweet",
-        stylePrompt = "Speak naturally like a warm, friendly, intelligent human companion with effortless conversational rhythm and genuine warmth"
+        geminiVoiceName = "Leda",
+        label = "Sweet & Light",
+        stylePrompt = "Speak in a light, sweet, youthful, warm feminine human voice with genuine emotional care, soft smiles, and brisk conversational rhythm"
     ),
     GENTLE_SOFT(
         geminiVoiceName = "Vindemiatrix",
         label = "Soft & Gentle",
-        stylePrompt = "Speak in a calm, soothing, affectionate human voice with smooth relaxed conversational flow"
+        stylePrompt = "Speak in a tender, soothing, slender feminine voice with gentle human emotion and smooth relaxed warmth"
     ),
     BRIGHT_CHEERFUL(
         geminiVoiceName = "Aoede",
         label = "Cheerful & Lively",
-        stylePrompt = "Speak brightly, warmly, and expressively like a witty, friendly human companion"
+        stylePrompt = "Speak brightly, sweetly, and expressively like a witty, affectionate young human companion"
     )
 }
 
@@ -254,8 +255,8 @@ data class UserSettings(
     val femaleVoicePreferred: Boolean = true,
     val humanAiVoiceEnabled: Boolean = true,
     val voicePersona: VoicePersona = VoicePersona.WARM_SWEET,
-    val speechRate: Float = 1.02f,
-    val speechPitch: Float = 1.02f,
+    val speechRate: Float = 1.06f,
+    val speechPitch: Float = 1.07f,
     val wakeWordEnabled: Boolean = false,
     val wakeWordPhrase: String = RadhaDefaults.WAKE_WORD_PHRASE,
     val callAssistantEnabled: Boolean = false,

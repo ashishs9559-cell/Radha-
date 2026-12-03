@@ -20,6 +20,8 @@ import com.example.control.AppControlCommand
 import com.example.control.ConnectedAppStatus
 import com.example.control.QuickAppAction
 import com.example.control.RadhaAccessibilityService
+import com.example.control.ReminderScheduler
+import com.example.control.ReminderTimeParser
 import com.example.control.ScreenAutomationCoordinator
 import com.example.control.ScreenCommandParser
 import com.example.data.AssistantLanguage
@@ -53,10 +55,12 @@ import com.example.voice.WakeWordState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -141,7 +145,8 @@ class RadhaViewModel(
     private val releaseAudioManagersOnClear: Boolean = true,
     private val isAppForegroundFlow: StateFlow<Boolean>? = null,
     private val screenAutomationCoordinator: ScreenAutomationCoordinator? = null,
-    private val weatherService: LiveWeatherService = OpenMeteoWeatherService()
+    private val weatherService: LiveWeatherService = OpenMeteoWeatherService(),
+    private val reminderScheduler: ReminderScheduler? = null
 ) : ViewModel() {
 
     companion object {
@@ -150,11 +155,15 @@ class RadhaViewModel(
             pattern = "\\[SAVE_MEMORY:\\s*([A-Z_]+)\\s*\\|\\s*(.+?)\\]",
             options = setOf(RegexOption.IGNORE_CASE)
         )
+        private val SAVE_REMINDER_REGEX = Regex(
+            pattern = "\\[SAVE_REMINDER:\\s*(.+?)\\s*\\|\\s*(.+?)\\]",
+            options = setOf(RegexOption.IGNORE_CASE)
+        )
         private val APP_ACTION_REGEX = Regex(
             pattern = "\\[APP_ACTION:\\s*([A-Z_]+)\\s*\\|\\s*(.+?)\\]",
             options = setOf(RegexOption.IGNORE_CASE)
         )
-        private val PARTIAL_DIRECTIVE_REGEX = Regex("\\[(?:SAVE_MEMORY|APP_ACTION)[^\\]]*$")
+        private val PARTIAL_DIRECTIVE_REGEX = Regex("\\[(?:SAVE_MEMORY|SAVE_REMINDER|APP_ACTION)[^\\]]*$")
     }
 
     private val activeSessionIdFlow = MutableStateFlow<Long?>(null)
@@ -167,6 +176,7 @@ class RadhaViewModel(
         callAssistantCoordinator?.checkPermissions() ?: CallPermissionStatus()
     )
     private var generationJob: Job? = null
+    private var startListeningJob: Job? = null
     @Volatile
     private var handlingWakePrompt = false
 
@@ -271,6 +281,11 @@ class RadhaViewModel(
             activeSessionIdFlow.value = sessionId
         }
 
+        viewModelScope.launch {
+            val pendingReminders = memoryRepository?.getScheduledReminders().orEmpty()
+            reminderScheduler?.reschedulePending(pendingReminders)
+        }
+
         refreshWeather(speakSummary = false)
 
         viewModelScope.launch {
@@ -331,15 +346,17 @@ class RadhaViewModel(
                         transient.isThinking ||
                         callState.isCallConversationActive
                     Triple(settings.wakeWordEnabled, settings.language, busy)
-                }.collect { (wakeEnabled, lang, busy) ->
-                    if (!wakeEnabled) return@collect
-                    if (isAppForegroundFlow != null && !isAppForegroundFlow.value) return@collect
-                    if (busy) {
-                        wakeWordManager.pauseTemporarily()
-                    } else if (!handlingWakePrompt) {
-                        wakeWordManager.resumeIfArmed(lang)
-                    }
                 }
+                    .distinctUntilChanged()
+                    .collect { (wakeEnabled, lang, busy) ->
+                        if (!wakeEnabled) return@collect
+                        if (isAppForegroundFlow != null && !isAppForegroundFlow.value) return@collect
+                        if (busy) {
+                            wakeWordManager.pauseTemporarily()
+                        } else if (!handlingWakePrompt) {
+                            wakeWordManager.resumeIfArmed(lang)
+                        }
+                    }
             }
         }
     }
@@ -414,9 +431,25 @@ class RadhaViewModel(
                 return@launch
             }
 
-            // 2. Capture explicit memory hints locally right away so they're immediately available
-            extractExplicitMemory(text)?.let { (cat, fact) ->
-                memoryRepository?.addMemory(fact, cat)
+            // 2. Capture explicit timed reminders or memory hints locally right away
+            val extractedReminder = ReminderTimeParser.extractReminderFromNaturalText(text)
+            var localReminderScheduled = false
+            if (extractedReminder != null) {
+                val (dueAtMillis, label) = extractedReminder
+                val savedId = memoryRepository?.addMemory(label, MemoryCategory.TASK, dueAtMillis)
+                if (savedId != null) {
+                    reminderScheduler?.scheduleReminder(savedId, label, dueAtMillis)
+                    localReminderScheduled = true
+                    transientState.update {
+                        it.copy(
+                            actionStatusMessage = "Reminder set (${ReminderScheduler.formatScheduleTime(dueAtMillis)}): $label"
+                        )
+                    }
+                }
+            } else {
+                extractExplicitMemory(text)?.let { (cat, fact) ->
+                    memoryRepository?.addMemory(fact, cat)
+                }
             }
 
             val recentMemories = memoryRepository?.getRecentMemories(15).orEmpty()
@@ -425,7 +458,7 @@ class RadhaViewModel(
                 it.copy(
                     isThinking = true,
                     streamingText = "",
-                    actionStatusMessage = null,
+                    actionStatusMessage = if (localReminderScheduled) it.actionStatusMessage else null,
                     errorMessage = null,
                     lastFailedPrompt = null,
                     orbFocusExpanded = false
@@ -449,7 +482,10 @@ class RadhaViewModel(
                     }
                 }
 
-                val cleanResponse = processDirectivesAndStrip(rawResponse)
+                val cleanResponse = processDirectivesAndStrip(
+                    raw = rawResponse,
+                    skipReminderSave = localReminderScheduled
+                )
 
                 if (cleanResponse.isNotBlank()) {
                     val savedId = chatRepository.addAssistantMessage(sessionId, cleanResponse)
@@ -700,14 +736,38 @@ class RadhaViewModel(
     private fun stripPartialDirectives(raw: String): String {
         return raw
             .replace(SAVE_MEMORY_REGEX, "")
+            .replace(SAVE_REMINDER_REGEX, "")
             .replace(APP_ACTION_REGEX, "")
             .replace(PARTIAL_DIRECTIVE_REGEX, "")
             .trimEnd()
     }
 
-    private suspend fun processDirectivesAndStrip(raw: String): String {
+    private suspend fun processDirectivesAndStrip(
+        raw: String,
+        skipReminderSave: Boolean = false
+    ): String {
         var result = raw
         var statusNote: String? = null
+
+        SAVE_REMINDER_REGEX.findAll(raw).forEach { match ->
+            val timeSpec = match.groupValues[1].trim()
+            val reminderText = match.groupValues[2].trim()
+            if (!skipReminderSave && reminderText.isNotBlank()) {
+                val triggerAt = ReminderTimeParser.parseDirectiveTime(timeSpec)
+                val savedId = memoryRepository?.addMemory(
+                    content = reminderText,
+                    category = MemoryCategory.TASK,
+                    remindAtMillis = triggerAt
+                )
+                if (savedId != null && triggerAt != null) {
+                    reminderScheduler?.scheduleReminder(savedId, reminderText, triggerAt)
+                    statusNote = "Reminder set (${ReminderScheduler.formatScheduleTime(triggerAt)}): $reminderText"
+                } else if (savedId != null) {
+                    statusNote = "Memory saved: $reminderText"
+                }
+            }
+        }
+        result = result.replace(SAVE_REMINDER_REGEX, "")
 
         SAVE_MEMORY_REGEX.findAll(raw).forEach { match ->
             val catName = match.groupValues[1].trim().uppercase()
@@ -716,7 +776,9 @@ class RadhaViewModel(
                 ?: MemoryCategory.PERSONAL
             if (fact.isNotBlank()) {
                 memoryRepository?.addMemory(fact, category)
-                statusNote = "Memory saved: $fact"
+                if (statusNote == null) {
+                    statusNote = "Memory saved: $fact"
+                }
             }
         }
         result = result.replace(SAVE_MEMORY_REGEX, "")
@@ -738,13 +800,25 @@ class RadhaViewModel(
     }
 
     fun startListening() {
+        startListeningJob?.cancel()
+        val wakeState = wakeWordManager?.state?.value
+        val needMicHandoff = wakeState != null &&
+            (wakeState.isListeningForWakeWord || (settingsFlow.value.wakeWordEnabled && !wakeState.isPaused))
         wakeWordManager?.pauseTemporarily()
         ttsManager.stop()
         transientState.update { it.copy(errorMessage = null, orbFocusExpanded = true) }
-        voiceInputManager.startListening(settingsFlow.value.language)
+        if (needMicHandoff) {
+            startListeningJob = viewModelScope.launch {
+                delay(220L)
+                voiceInputManager.startListening(settingsFlow.value.language)
+            }
+        } else {
+            voiceInputManager.startListening(settingsFlow.value.language)
+        }
     }
 
     fun stopListening() {
+        startListeningJob?.cancel()
         voiceInputManager.stopListening()
     }
 
@@ -1121,19 +1195,37 @@ class RadhaViewModel(
 
     fun addMemory(content: String, category: MemoryCategory = MemoryCategory.PERSONAL) {
         viewModelScope.launch {
-            memoryRepository?.addMemory(content, category)
-            transientState.update { it.copy(actionStatusMessage = "Saved to RADHA Memory") }
+            val extracted = ReminderTimeParser.extractReminderFromNaturalText(content)
+            if (extracted != null) {
+                val (dueAt, label) = extracted
+                val savedId = memoryRepository?.addMemory(label, MemoryCategory.TASK, dueAt)
+                if (savedId != null) {
+                    reminderScheduler?.scheduleReminder(savedId, label, dueAt)
+                    transientState.update {
+                        it.copy(
+                            actionStatusMessage = "Reminder set (${ReminderScheduler.formatScheduleTime(dueAt)}): $label"
+                        )
+                    }
+                }
+            } else {
+                memoryRepository?.addMemory(content, category)
+                transientState.update { it.copy(actionStatusMessage = "Saved to RADHA Memory") }
+            }
         }
     }
 
     fun deleteMemory(id: Long) {
         viewModelScope.launch {
+            reminderScheduler?.cancelReminder(id)
             memoryRepository?.deleteMemory(id)
         }
     }
 
     fun clearAllMemories() {
         viewModelScope.launch {
+            memoryRepository?.getScheduledReminders().orEmpty().forEach {
+                reminderScheduler?.cancelReminder(it.id)
+            }
             memoryRepository?.clearAllMemories()
         }
     }
@@ -1179,7 +1271,8 @@ class RadhaViewModelFactory(
     private val releaseAudioManagersOnClear: Boolean = true,
     private val isAppForegroundFlow: StateFlow<Boolean>? = null,
     private val screenAutomationCoordinator: ScreenAutomationCoordinator? = null,
-    private val weatherService: LiveWeatherService = OpenMeteoWeatherService()
+    private val weatherService: LiveWeatherService = OpenMeteoWeatherService(),
+    private val reminderScheduler: ReminderScheduler? = null
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1198,7 +1291,8 @@ class RadhaViewModelFactory(
                 releaseAudioManagersOnClear = releaseAudioManagersOnClear,
                 isAppForegroundFlow = isAppForegroundFlow,
                 screenAutomationCoordinator = screenAutomationCoordinator,
-                weatherService = weatherService
+                weatherService = weatherService,
+                reminderScheduler = reminderScheduler
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

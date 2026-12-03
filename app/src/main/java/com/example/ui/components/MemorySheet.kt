@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material3.Button
@@ -48,6 +49,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.control.ReminderScheduler
 import com.example.data.MemoryCategory
 import com.example.data.PersonalMemory
 import com.example.ui.theme.CoralError
@@ -298,6 +300,28 @@ fun MemoryBottomSheet(
                                         ),
                                         color = StarlightWhite
                                     )
+                                    memory.remindAtMillis?.let { dueAt ->
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Alarm,
+                                                contentDescription = null,
+                                                tint = ElectricCyan,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.memory_reminder_badge,
+                                                    ReminderScheduler.formatScheduleTime(dueAt)
+                                                ),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ElectricCyan
+                                            )
+                                        }
+                                    }
                                 }
 
                                 IconButton(

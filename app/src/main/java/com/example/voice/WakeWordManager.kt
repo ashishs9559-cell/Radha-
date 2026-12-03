@@ -1,18 +1,28 @@
 package com.example.voice
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.data.AssistantLanguage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -20,7 +30,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.sqrt
 
 data class WakeWordEvent(
     val commandText: String?,
@@ -49,11 +63,6 @@ object WakeWordMatcher {
         options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
 
-    /**
-     * Returns null if no wake word was matched.
-     * Returns "" if only the wake word was spoken (e.g. "Hey RADHA").
-     * Returns the trailing command if spoken in one breath (e.g. "Hey RADHA YouTube kholo").
-     */
     fun extractCommandAfterWakeWord(transcript: String): String? {
         val cleaned = transcript.trim()
         if (cleaned.isEmpty()) return null
@@ -77,20 +86,98 @@ object WakeWordMatcher {
     }
 }
 
+data class VadFrameStats(
+    val acRms: Double,
+    val zeroCrossings: Int
+)
+
+object VadFrameAnalyzer {
+    private const val MIN_VOICE_ZCR = 12
+    private const val MAX_VOICE_ZCR = 250
+
+    fun analyze(samples: ShortArray, count: Int): VadFrameStats {
+        if (count <= 1) return VadFrameStats(acRms = 0.0, zeroCrossings = 0)
+
+        var sum = 0.0
+        for (i in 0 until count) {
+            sum += samples[i].toDouble()
+        }
+        val mean = sum / count
+
+        var sumSq = 0.0
+        var zcr = 0
+        var prevCentered = samples[0].toDouble() - mean
+        sumSq += prevCentered * prevCentered
+
+        for (i in 1 until count) {
+            val centered = samples[i].toDouble() - mean
+            sumSq += centered * centered
+            if ((prevCentered >= 0.0 && centered < 0.0) || (prevCentered < 0.0 && centered >= 0.0)) {
+                zcr++
+            }
+            prevCentered = centered
+        }
+
+        return VadFrameStats(
+            acRms = sqrt(sumSq / count),
+            zeroCrossings = zcr
+        )
+    }
+
+    fun isVoiceBandEnergy(stats: VadFrameStats, threshold: Double): Boolean {
+        return stats.acRms > threshold && stats.zeroCrossings in MIN_VOICE_ZCR..MAX_VOICE_ZCR
+    }
+}
+
+/**
+ * Keeps the microphone steady using continuous low-power [AudioRecord] Voice Activity Detection
+ * with DC-offset removal, startup calibration, and voice-band zero-crossing checks.
+ * Android's [SpeechRecognizer] is only opened when real voice-band speech occurs, eliminating
+ * repeated mic ON/OFF toggling during silence or ambient room noise.
+ */
 class WakeWordManager(context: Context) {
 
     companion object {
         private const val TAG = "WakeWordManager"
-        private const val PARTIAL_COMMIT_DELAY_MS = 260L
+        private const val PARTIAL_COMMIT_DELAY_MS = 280L
+        private const val SAMPLE_RATE_HZ = 16_000
+        private const val VAD_FRAME_SAMPLES = 640 // 40ms @ 16kHz
+        private const val WARMUP_DISCARD_FRAMES = 4 // ~160ms hardware click discard
+        private const val WARMUP_CALIBRATION_FRAMES = 14 // ~560ms total warmup before triggers
+        private const val SPEECH_CONSECUTIVE_FRAMES = 5 // ~200ms sustained voice-band speech
+        private const val MIN_SPEECH_RMS = 820.0
+        private const val MIN_SPEECH_CHECK_COOLDOWN_MS = 2_400L
     }
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     private var recognizer: SpeechRecognizer? = null
+    private var vadJob: Job? = null
+
+    @Volatile
+    private var activeAudioRecord: AudioRecord? = null
+
+    @Volatile
     private var shouldRun = false
+
+    @Volatile
     private var isPausedExternally = false
-    private var activeLanguage = AssistantLanguage.AUTO
+
+    @Volatile
+    private var isVerifyingSpeech = false
+
+    @Volatile
     private var triggerLock = false
+
+    @Volatile
+    private var calibratedNoiseFloor = 240.0
+
+    @Volatile
+    private var lastSpeechCheckFinishedMs = 0L
+
+    private var activeLanguage = AssistantLanguage.AUTO
     private var consecutiveErrors = 0
     private var pendingPartialWakeText: String? = null
 
@@ -100,9 +187,9 @@ class WakeWordManager(context: Context) {
     private val _wakeEvents = MutableSharedFlow<WakeWordEvent>(extraBufferCapacity = 4)
     val wakeEvents: SharedFlow<WakeWordEvent> = _wakeEvents.asSharedFlow()
 
-    private val restartRunnable = Runnable {
-        if (shouldRun && !isPausedExternally) {
-            startCycleOnMain()
+    private val speechCheckRunnable = Runnable {
+        if (shouldRun && !isPausedExternally && !triggerLock) {
+            startSpeechCheckOnMain()
         }
     }
 
@@ -119,7 +206,6 @@ class WakeWordManager(context: Context) {
             pendingPartialWakeText = null
             consecutiveErrors = 0
             mainHandler.removeCallbacks(partialCommitRunnable)
-            _state.update { it.copy(isListeningForWakeWord = true, errorMessage = null) }
         }
 
         override fun onBeginningOfSpeech() = Unit
@@ -130,39 +216,31 @@ class WakeWordManager(context: Context) {
         override fun onError(error: Int) {
             mainHandler.removeCallbacks(partialCommitRunnable)
             pendingPartialWakeText = null
-            _state.update { it.copy(isListeningForWakeWord = false) }
+            isVerifyingSpeech = false
+            lastSpeechCheckFinishedMs = SystemClock.elapsedRealtime()
+            destroyRecognizerOnMain()
+
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 shouldRun = false
                 _state.update {
-                    it.copy(errorMessage = "Microphone permission needed for Hey AI / Hey RADHA wake word.")
+                    it.copy(
+                        isListeningForWakeWord = false,
+                        errorMessage = "Microphone permission needed for Hey AI / Hey RADHA wake word."
+                    )
                 }
                 return
             }
             if (triggerLock || isPausedExternally || !shouldRun) return
 
             consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(5)
-            if (consecutiveErrors >= 2 && (
-                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
-                        error == SpeechRecognizer.ERROR_CLIENT ||
-                        error == SpeechRecognizer.ERROR_AUDIO
-                    )
-            ) {
-                try {
-                    recognizer?.destroy()
-                } catch (_: Exception) {
-                }
-                recognizer = null
-            }
-            val delayMs = when (error) {
+            val resumeDelayMs = when (error) {
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                SpeechRecognizer.ERROR_NETWORK,
-                SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
-                SpeechRecognizer.ERROR_AUDIO -> (1_200L * consecutiveErrors).coerceAtMost(5_000L)
+                SpeechRecognizer.ERROR_AUDIO -> 1_400L
                 SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 450L
-                else -> (600L * consecutiveErrors).coerceAtMost(3_000L)
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 260L
+                else -> 700L
             }
-            scheduleRestart(delayMs)
+            resumeVadAfterDelay(resumeDelayMs)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
@@ -173,13 +251,11 @@ class WakeWordManager(context: Context) {
                 if (clean.isEmpty()) continue
                 val cmd = WakeWordMatcher.extractCommandAfterWakeWord(clean)
                 if (cmd != null) {
-                    // Wait briefly to see if a trailing command ("Hey Radha YouTube kholo") follows;
-                    // otherwise fire promptly without waiting for full end-of-speech timeout.
                     pendingPartialWakeText = clean
                     mainHandler.removeCallbacks(partialCommitRunnable)
                     mainHandler.postDelayed(
                         partialCommitRunnable,
-                        if (cmd.isNotBlank()) 450L else PARTIAL_COMMIT_DELAY_MS
+                        if (cmd.isNotBlank()) 420L else PARTIAL_COMMIT_DELAY_MS
                     )
                     Log.d(TAG, "Partial wake word detected: $clean")
                     break
@@ -190,7 +266,10 @@ class WakeWordManager(context: Context) {
         override fun onResults(results: Bundle?) {
             mainHandler.removeCallbacks(partialCommitRunnable)
             pendingPartialWakeText = null
+            isVerifyingSpeech = false
+            lastSpeechCheckFinishedMs = SystemClock.elapsedRealtime()
             consecutiveErrors = 0
+            destroyRecognizerOnMain()
 
             if (triggerLock || isPausedExternally || !shouldRun) return
 
@@ -210,7 +289,7 @@ class WakeWordManager(context: Context) {
             if (matchedText != null) {
                 emitWakeEvent(matchedText, extractedCommand?.takeIf { it.isNotBlank() })
             } else {
-                scheduleRestart(250L)
+                resumeVadAfterDelay(220L)
             }
         }
 
@@ -220,12 +299,11 @@ class WakeWordManager(context: Context) {
     private fun emitWakeEvent(matchedText: String, commandText: String?) {
         if (triggerLock) return
         triggerLock = true
+        isVerifyingSpeech = false
         mainHandler.removeCallbacks(partialCommitRunnable)
+        mainHandler.removeCallbacks(speechCheckRunnable)
         pendingPartialWakeText = null
-        try {
-            recognizer?.cancel()
-        } catch (_: Exception) {
-        }
+        releaseVadAndRecognizer()
         _state.update {
             it.copy(isListeningForWakeWord = false, lastDetectedText = matchedText)
         }
@@ -235,16 +313,10 @@ class WakeWordManager(context: Context) {
                 detectedPhrase = matchedText
             )
         )
-        // Safety fallback restart in case coordinator doesn't call resumeIfArmed
-        scheduleRestart(4_500L)
     }
 
     fun start(language: AssistantLanguage) {
-        if (ContextCompat.checkSelfPermission(
-                appContext,
-                Manifest.permission.RECORD_AUDIO
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!hasMicPermission()) {
             shouldRun = false
             _state.update {
                 it.copy(
@@ -255,67 +327,64 @@ class WakeWordManager(context: Context) {
             return
         }
 
+        if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+            shouldRun = false
+            _state.update {
+                it.copy(
+                    isListeningForWakeWord = false,
+                    errorMessage = "Speech recognition unavailable on this device."
+                )
+            }
+            return
+        }
+
+        val alreadyRunning = shouldRun && !isPausedExternally && (vadJob?.isActive == true || isVerifyingSpeech)
         activeLanguage = language
         shouldRun = true
         isPausedExternally = false
+        triggerLock = false
         consecutiveErrors = 0
         _state.update { it.copy(isPaused = false, errorMessage = null) }
-        mainHandler.post {
-            if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
-                shouldRun = false
-                _state.update {
-                    it.copy(
-                        isListeningForWakeWord = false,
-                        errorMessage = "Speech recognition unavailable on this device."
-                    )
-                }
-                return@post
-            }
-            startCycleOnMain()
+
+        if (!alreadyRunning) {
+            startVadLoop()
         }
     }
 
     fun pauseTemporarily() {
         isPausedExternally = true
+        isVerifyingSpeech = false
         triggerLock = false
         pendingPartialWakeText = null
-        _state.update { it.copy(isPaused = true, isListeningForWakeWord = false) }
-        mainHandler.removeCallbacks(restartRunnable)
+        mainHandler.removeCallbacks(speechCheckRunnable)
         mainHandler.removeCallbacks(partialCommitRunnable)
-        mainHandler.post {
-            try {
-                recognizer?.cancel()
-            } catch (_: Exception) {
-            }
-        }
+        releaseVadAndRecognizer()
+        _state.update { it.copy(isPaused = true, isListeningForWakeWord = false) }
     }
 
     fun resumeIfArmed(language: AssistantLanguage = activeLanguage) {
         activeLanguage = language
-        if (!shouldRun) return
+        if (!shouldRun || !hasMicPermission()) return
+        if (!isPausedExternally && (vadJob?.isActive == true || isVerifyingSpeech)) {
+            return
+        }
         isPausedExternally = false
         triggerLock = false
         _state.update { it.copy(isPaused = false) }
-        scheduleRestart(300L)
+        resumeVadAfterDelay(280L)
     }
 
     fun stop() {
         shouldRun = false
         isPausedExternally = false
+        isVerifyingSpeech = false
         triggerLock = false
         pendingPartialWakeText = null
-        mainHandler.removeCallbacks(restartRunnable)
+        mainHandler.removeCallbacks(speechCheckRunnable)
         mainHandler.removeCallbacks(partialCommitRunnable)
-        mainHandler.post {
-            try {
-                recognizer?.cancel()
-                recognizer?.destroy()
-            } catch (_: Exception) {
-            }
-            recognizer = null
-            _state.update {
-                it.copy(isListeningForWakeWord = false, isPaused = false)
-            }
+        releaseVadAndRecognizer()
+        _state.update {
+            it.copy(isListeningForWakeWord = false, isPaused = false)
         }
     }
 
@@ -323,23 +392,168 @@ class WakeWordManager(context: Context) {
         activeLanguage = language
     }
 
-    private fun scheduleRestart(delayMs: Long) {
-        mainHandler.removeCallbacks(restartRunnable)
-        if (shouldRun && !isPausedExternally) {
-            mainHandler.postDelayed(restartRunnable, delayMs)
+    private fun resumeVadAfterDelay(delayMs: Long) {
+        if (!shouldRun || isPausedExternally || triggerLock) return
+        vadJob?.cancel()
+        vadJob = scope.launch {
+            delay(delayMs)
+            if (shouldRun && !isPausedExternally && !triggerLock && !isVerifyingSpeech) {
+                runVadMonitor()
+            }
         }
     }
 
-    private fun startCycleOnMain() {
-        if (!shouldRun || isPausedExternally) return
-        try {
-            if (recognizer == null) {
-                recognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
-                    setRecognitionListener(listener)
-                }
-            } else {
-                recognizer?.cancel()
+    private fun startVadLoop() {
+        vadJob?.cancel()
+        vadJob = scope.launch {
+            runVadMonitor()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createInitializedRecorder(bufferSize: Int): AudioRecord? {
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
+        )
+        for (source in sources) {
+            val candidate = try {
+                AudioRecord(
+                    source,
+                    SAMPLE_RATE_HZ,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+            } catch (_: Exception) {
+                null
             }
+            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                return candidate
+            }
+            try {
+                candidate?.release()
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun runVadMonitor() {
+        if (!shouldRun || isPausedExternally || triggerLock || !hasMicPermission()) return
+
+        val minBuf = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE_HZ,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuf <= 0) {
+            delay(2_500L)
+            return
+        }
+
+        val bufferSize = max(minBuf * 2, VAD_FRAME_SAMPLES * 4)
+        var recorder: AudioRecord? = null
+        try {
+            recorder = createInitializedRecorder(bufferSize)
+            if (recorder == null) {
+                _state.update { it.copy(isListeningForWakeWord = false) }
+                delay(2_500L)
+                if (shouldRun && !isPausedExternally && !triggerLock) {
+                    startVadLoop()
+                }
+                return
+            }
+
+            activeAudioRecord = recorder
+            recorder.startRecording()
+            _state.update { it.copy(isListeningForWakeWord = true, isPaused = false) }
+
+            val frame = ShortArray(VAD_FRAME_SAMPLES)
+            var frameIndex = 0
+            var consecutiveSpeech = 0
+            var dipTolerance = 0
+            var speechDetected = false
+
+            while (scope.isActive && shouldRun && !isPausedExternally && !triggerLock) {
+                val read = recorder.read(frame, 0, frame.size)
+                if (read <= 0) {
+                    delay(40L)
+                    continue
+                }
+
+                frameIndex++
+                if (frameIndex <= WARMUP_DISCARD_FRAMES) {
+                    // Skip initial microphone hardware / AGC startup pop
+                    continue
+                }
+
+                val stats = VadFrameAnalyzer.analyze(frame, read)
+                if (frameIndex <= WARMUP_CALIBRATION_FRAMES) {
+                    // Calibrate ambient noise floor quietly before arming triggers
+                    calibratedNoiseFloor = (calibratedNoiseFloor * 0.65 + stats.acRms * 0.35)
+                        .coerceIn(120.0, 1_400.0)
+                    continue
+                }
+
+                val threshold = max(MIN_SPEECH_RMS, calibratedNoiseFloor * 3.0)
+                val inCooldown =
+                    (SystemClock.elapsedRealtime() - lastSpeechCheckFinishedMs) < MIN_SPEECH_CHECK_COOLDOWN_MS
+
+                if (!inCooldown && VadFrameAnalyzer.isVoiceBandEnergy(stats, threshold)) {
+                    consecutiveSpeech++
+                    dipTolerance = 1
+                    if (consecutiveSpeech >= SPEECH_CONSECUTIVE_FRAMES) {
+                        speechDetected = true
+                        break
+                    }
+                } else {
+                    if (consecutiveSpeech >= 2 && dipTolerance > 0) {
+                        dipTolerance--
+                    } else {
+                        consecutiveSpeech = 0
+                        calibratedNoiseFloor = (calibratedNoiseFloor * 0.96 + stats.acRms * 0.04)
+                            .coerceIn(120.0, 1_400.0)
+                    }
+                }
+            }
+
+            stopRecorderSafely(recorder)
+            if (activeAudioRecord === recorder) {
+                activeAudioRecord = null
+            }
+
+            if (speechDetected && shouldRun && !isPausedExternally && !triggerLock) {
+                isVerifyingSpeech = true
+                // Wait briefly so AudioFlinger cleanly releases AudioRecord before SpeechRecognizer opens
+                mainHandler.removeCallbacks(speechCheckRunnable)
+                mainHandler.postDelayed(speechCheckRunnable, 110L)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "VAD monitor interrupted: ${e.message}")
+            stopRecorderSafely(recorder)
+            if (activeAudioRecord === recorder) {
+                activeAudioRecord = null
+            }
+            if (shouldRun && !isPausedExternally && !triggerLock) {
+                delay(1_800L)
+                startVadLoop()
+            }
+        }
+    }
+
+    private fun startSpeechCheckOnMain() {
+        if (!shouldRun || isPausedExternally || triggerLock) {
+            isVerifyingSpeech = false
+            return
+        }
+        try {
+            destroyRecognizerOnMain()
+            val freshRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
+                setRecognitionListener(listener)
+            }
+            recognizer = freshRecognizer
 
             val langTag = when (activeLanguage) {
                 AssistantLanguage.AUTO -> Locale.Builder().setLanguage("en").setRegion("IN").build().toLanguageTag()
@@ -353,14 +567,63 @@ class WakeWordManager(context: Context) {
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 850L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1_100L)
             }
-            recognizer?.startListening(intent)
+            freshRecognizer.startListening(intent)
         } catch (e: Exception) {
-            Log.w(TAG, "Wake cycle restart error", e)
-            scheduleRestart(2_000L)
+            Log.w(TAG, "Wake speech check error", e)
+            isVerifyingSpeech = false
+            lastSpeechCheckFinishedMs = SystemClock.elapsedRealtime()
+            destroyRecognizerOnMain()
+            resumeVadAfterDelay(1_500L)
         }
+    }
+
+    private fun releaseVadAndRecognizer() {
+        vadJob?.cancel()
+        vadJob = null
+        val rec = activeAudioRecord
+        activeAudioRecord = null
+        stopRecorderSafely(rec)
+        destroyRecognizerOnMain()
+    }
+
+    private fun destroyRecognizerOnMain() {
+        val action = {
+            try {
+                recognizer?.cancel()
+                recognizer?.destroy()
+            } catch (_: Exception) {
+            }
+            recognizer = null
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post(action)
+        }
+    }
+
+    private fun stopRecorderSafely(recorder: AudioRecord?) {
+        if (recorder == null) return
+        try {
+            if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                recorder.stop()
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            recorder.release()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hasMicPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
     }
 }

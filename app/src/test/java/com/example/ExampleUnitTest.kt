@@ -168,12 +168,96 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `default user settings enable natural human AI voice and crisp cadence`() {
+    fun `default user settings enable natural human AI voice and sweet light cadence`() {
         val defaults = com.example.data.UserSettings()
         assertEquals(true, defaults.humanAiVoiceEnabled)
         assertEquals(true, defaults.autoSpeak)
         assertEquals(true, defaults.femaleVoicePreferred)
-        assertEquals(1.02f, defaults.speechRate, 0.001f)
-        assertEquals(1.02f, defaults.speechPitch, 0.001f)
+        assertEquals("Leda", defaults.voicePersona.geminiVoiceName)
+        assertEquals(1.06f, defaults.speechRate, 0.001f)
+        assertEquals(1.07f, defaults.speechPitch, 0.001f)
+    }
+
+    @Test
+    fun `resolveGreetingForHour updates dynamically across Morning, Afternoon, Evening, and Night`() {
+        assertEquals("Good Morning", com.example.ui.components.resolveGreetingForHour(6))
+        assertEquals("Good Morning", com.example.ui.components.resolveGreetingForHour(11))
+        assertEquals("Good Afternoon", com.example.ui.components.resolveGreetingForHour(13))
+        assertEquals("Good Evening", com.example.ui.components.resolveGreetingForHour(18))
+        assertEquals("Good Night", com.example.ui.components.resolveGreetingForHour(22))
+        assertEquals("Good Night", com.example.ui.components.resolveGreetingForHour(1))
+    }
+
+    @Test
+    fun `reminder time parser parses relative, Hindi clock, and directive specs accurately`() {
+        val tz = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        val baseCal = java.util.Calendar.getInstance(tz).apply {
+            set(2026, java.util.Calendar.MAY, 10, 14, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val now = baseCal.timeInMillis
+
+        val tenMinLater = com.example.control.ReminderTimeParser.extractReminderFromNaturalText(
+            rawText = "10 min baad paani pina yaad dila dena",
+            nowMillis = now,
+            timeZone = tz
+        )
+        org.junit.Assert.assertNotNull(tenMinLater)
+        assertEquals(now + 10 * 60_000L, tenMinLater!!.first)
+        org.junit.Assert.assertTrue(tenMinLater.second.contains("Paani", ignoreCase = true))
+
+        val eveningGym = com.example.control.ReminderTimeParser.extractReminderFromNaturalText(
+            rawText = "Shaam 6 baje gym jana yaad dila dena",
+            nowMillis = now,
+            timeZone = tz
+        )
+        org.junit.Assert.assertNotNull(eveningGym)
+        val gymCal = java.util.Calendar.getInstance(tz).apply { timeInMillis = eveningGym!!.first }
+        assertEquals(18, gymCal.get(java.util.Calendar.HOUR_OF_DAY))
+        assertEquals(0, gymCal.get(java.util.Calendar.MINUTE))
+        assertEquals(10, gymCal.get(java.util.Calendar.DAY_OF_MONTH))
+
+        val tomorrowMorning = com.example.control.ReminderTimeParser.extractReminderFromNaturalText(
+            rawText = "Kal subah 8 baje dawai lena remind me",
+            nowMillis = now,
+            timeZone = tz
+        )
+        org.junit.Assert.assertNotNull(tomorrowMorning)
+        val medCal = java.util.Calendar.getInstance(tz).apply { timeInMillis = tomorrowMorning!!.first }
+        assertEquals(8, medCal.get(java.util.Calendar.HOUR_OF_DAY))
+        assertEquals(11, medCal.get(java.util.Calendar.DAY_OF_MONTH))
+
+        val directiveRelative = com.example.control.ReminderTimeParser.parseDirectiveTime("+15m", nowMillis = now, timeZone = tz)
+        assertEquals(now + 15 * 60_000L, directiveRelative)
+
+        val directiveIso = com.example.control.ReminderTimeParser.parseDirectiveTime("2026-05-10 19:30", nowMillis = now, timeZone = tz)
+        val isoCal = java.util.Calendar.getInstance(tz).apply { timeInMillis = directiveIso!! }
+        assertEquals(19, isoCal.get(java.util.Calendar.HOUR_OF_DAY))
+        assertEquals(30, isoCal.get(java.util.Calendar.MINUTE))
+
+        assertNull(com.example.control.ReminderTimeParser.extractReminderFromNaturalText("Save my WiFi password 1234", nowMillis = now, timeZone = tz))
+    }
+
+    @Test
+    fun `vad frame analyzer ignores DC bias and low-frequency hum while detecting voice-band speech`() {
+        // Constant DC offset (+1200) should produce 0 AC RMS and never trigger speech
+        val dcBiasFrame = ShortArray(640) { 1200 }
+        val dcStats = com.example.voice.VadFrameAnalyzer.analyze(dcBiasFrame, dcBiasFrame.size)
+        assertEquals(0.0, dcStats.acRms, 0.01)
+        org.junit.Assert.assertFalse(com.example.voice.VadFrameAnalyzer.isVoiceBandEnergy(dcStats, 820.0))
+
+        // 50Hz electrical hum (2 cycles in 40ms -> 4 zero crossings) should be rejected by voice ZCR gate
+        val humFrame = ShortArray(640) { i ->
+            (1500.0 * kotlin.math.sin(2.0 * Math.PI * 50.0 * i / 16_000.0)).toInt().toShort()
+        }
+        val humStats = com.example.voice.VadFrameAnalyzer.analyze(humFrame, humFrame.size)
+        org.junit.Assert.assertFalse(com.example.voice.VadFrameAnalyzer.isVoiceBandEnergy(humStats, 820.0))
+
+        // Speech-band 400Hz signal (~32 zero crossings in 40ms) with strong amplitude should pass cleanly
+        val speechFrame = ShortArray(640) { i ->
+            (1600.0 * kotlin.math.sin(2.0 * Math.PI * 400.0 * i / 16_000.0)).toInt().toShort()
+        }
+        val speechStats = com.example.voice.VadFrameAnalyzer.analyze(speechFrame, speechFrame.size)
+        org.junit.Assert.assertTrue(com.example.voice.VadFrameAnalyzer.isVoiceBandEnergy(speechStats, 820.0))
     }
 }

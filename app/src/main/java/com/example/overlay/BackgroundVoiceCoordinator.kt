@@ -11,6 +11,8 @@ import com.example.call.CallNotificationHelper
 import com.example.control.AndroidAppController
 import com.example.control.AppControlCommand
 import com.example.control.AppControlParser
+import com.example.control.ReminderScheduler
+import com.example.control.ReminderTimeParser
 import com.example.control.ScreenAutomationCoordinator
 import com.example.data.AssistantLanguage
 import com.example.data.ChatRepository
@@ -51,7 +53,8 @@ class BackgroundVoiceCoordinator(
     private val callAssistantCoordinator: CallAssistantCoordinator,
     private val memoryRepository: MemoryRepository,
     val overlayManager: RadhaFloatingOverlayManager,
-    private val screenAutomationCoordinator: ScreenAutomationCoordinator? = null
+    private val screenAutomationCoordinator: ScreenAutomationCoordinator? = null,
+    private val reminderScheduler: ReminderScheduler? = null
 ) {
 
     companion object {
@@ -64,6 +67,10 @@ class BackgroundVoiceCoordinator(
         )
         private val SAVE_MEMORY_REGEX = Regex(
             pattern = "\\[SAVE_MEMORY:\\s*([A-Z_]+)\\s*\\|\\s*(.+?)\\]",
+            options = setOf(RegexOption.IGNORE_CASE)
+        )
+        private val SAVE_REMINDER_REGEX = Regex(
+            pattern = "\\[SAVE_REMINDER:\\s*(.+?)\\s*\\|\\s*(.+?)\\]",
             options = setOf(RegexOption.IGNORE_CASE)
         )
         private val APP_ACTION_REGEX = Regex(
@@ -512,6 +519,17 @@ class BackgroundVoiceCoordinator(
                         rmsLevel = 0f
                     )
 
+                    val extractedReminder = ReminderTimeParser.extractReminderFromNaturalText(currentQuery)
+                    var localReminderScheduled = false
+                    if (extractedReminder != null) {
+                        val (dueAtMillis, label) = extractedReminder
+                        val savedMemId = memoryRepository.addMemory(label, MemoryCategory.TASK, dueAtMillis)
+                        if (savedMemId != null) {
+                            reminderScheduler?.scheduleReminder(savedMemId, label, dueAtMillis)
+                            localReminderScheduled = true
+                        }
+                    }
+
                     val latestHistory = chatRepository.observeMessages(sessionId).first()
                     val recentMemories = memoryRepository.getRecentMemories(12)
                     val liveNow = java.text.SimpleDateFormat(
@@ -530,7 +548,10 @@ class BackgroundVoiceCoordinator(
                         rawResponse = partial
                     }
 
-                    val cleanResponse = processDirectivesAndStrip(rawResponse)
+                    val cleanResponse = processDirectivesAndStrip(
+                        raw = rawResponse,
+                        skipReminderSave = localReminderScheduled
+                    )
                     if (cleanResponse.isNotBlank()) {
                         lastSpokenReply = cleanResponse
                         val savedId = chatRepository.addAssistantMessage(sessionId, cleanResponse)
@@ -588,8 +609,28 @@ class BackgroundVoiceCoordinator(
         }
     }
 
-    private suspend fun processDirectivesAndStrip(raw: String): String {
+    private suspend fun processDirectivesAndStrip(
+        raw: String,
+        skipReminderSave: Boolean = false
+    ): String {
         var result = raw
+        SAVE_REMINDER_REGEX.findAll(raw).forEach { match ->
+            val timeSpec = match.groupValues[1].trim()
+            val reminderText = match.groupValues[2].trim()
+            if (!skipReminderSave && reminderText.isNotBlank()) {
+                val triggerAt = ReminderTimeParser.parseDirectiveTime(timeSpec)
+                val savedId = memoryRepository.addMemory(
+                    content = reminderText,
+                    category = MemoryCategory.TASK,
+                    remindAtMillis = triggerAt
+                )
+                if (savedId != null && triggerAt != null) {
+                    reminderScheduler?.scheduleReminder(savedId, reminderText, triggerAt)
+                }
+            }
+        }
+        result = result.replace(SAVE_REMINDER_REGEX, "")
+
         SAVE_MEMORY_REGEX.findAll(raw).forEach { match ->
             val catName = match.groupValues[1].trim().uppercase()
             val fact = match.groupValues[2].trim()

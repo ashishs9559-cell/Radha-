@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -49,19 +50,33 @@ class VoiceInputManager(context: Context) {
     @Volatile
     private var pendingOneShot: CompletableDeferred<Result<String>>? = null
 
+    private var activeLanguage = AssistantLanguage.AUTO
+    private var listenStartElapsedMs = 0L
+    private var speechDetectedInSession = false
+    private var prematureRetryCount = 0
+
+    private val retryStartRunnable = Runnable {
+        startRecognizerInternal(activeLanguage, resetRetryCount = false)
+    }
+
     private val recognitionListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
+            listenStartElapsedMs = SystemClock.elapsedRealtime()
             _state.update {
                 it.copy(isListening = true, partialTranscript = "", errorMessage = null)
             }
         }
 
         override fun onBeginningOfSpeech() {
+            speechDetectedInSession = true
             _state.update { it.copy(isListening = true) }
         }
 
         override fun onRmsChanged(rmsdB: Float) {
             val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+            if (normalized > 0.25f) {
+                speechDetectedInSession = true
+            }
             _state.update { it.copy(rmsDb = normalized) }
         }
 
@@ -72,6 +87,28 @@ class VoiceInputManager(context: Context) {
         }
 
         override fun onError(error: Int) {
+            val elapsed = SystemClock.elapsedRealtime() - listenStartElapsedMs
+            val isTransientHandoff = (
+                error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                    error == SpeechRecognizer.ERROR_CLIENT ||
+                    (error == SpeechRecognizer.ERROR_NO_MATCH && !speechDetectedInSession && elapsed < 900L) ||
+                    (error == SpeechRecognizer.ERROR_AUDIO && !speechDetectedInSession && elapsed < 700L)
+                )
+
+            if (isTransientHandoff && prematureRetryCount == 0 && pendingOneShot == null) {
+                prematureRetryCount = 1
+                Log.w(TAG, "Transient SpeechRecognizer error=$error (${elapsed}ms); recreating & retrying once")
+                try {
+                    speechRecognizer?.cancel()
+                    speechRecognizer?.destroy()
+                } catch (_: Exception) {
+                }
+                speechRecognizer = null
+                mainHandler.removeCallbacks(retryStartRunnable)
+                mainHandler.postDelayed(retryStartRunnable, 220L)
+                return
+            }
+
             val message = mapSpeechError(error)
             Log.w(TAG, "SpeechRecognizer error code=$error ($message)")
             _state.update {
@@ -123,6 +160,7 @@ class VoiceInputManager(context: Context) {
             val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val partial = matches?.firstOrNull()?.trim().orEmpty()
             if (partial.isNotEmpty()) {
+                speechDetectedInSession = true
                 _state.update { it.copy(partialTranscript = partial) }
             }
         }
@@ -133,7 +171,8 @@ class VoiceInputManager(context: Context) {
     fun startListening(language: AssistantLanguage) {
         pendingOneShot?.cancel()
         pendingOneShot = null
-        startRecognizerInternal(language)
+        mainHandler.removeCallbacks(retryStartRunnable)
+        startRecognizerInternal(language, resetRetryCount = true)
     }
 
     suspend fun listenOnce(
@@ -141,9 +180,10 @@ class VoiceInputManager(context: Context) {
         timeoutMs: Long = 12_000L
     ): Result<String> {
         pendingOneShot?.cancel()
+        mainHandler.removeCallbacks(retryStartRunnable)
         val deferred = CompletableDeferred<Result<String>>()
         pendingOneShot = deferred
-        startRecognizerInternal(language)
+        startRecognizerInternal(language, resetRetryCount = true)
 
         val result = withTimeoutOrNull(timeoutMs) {
             deferred.await()
@@ -156,8 +196,18 @@ class VoiceInputManager(context: Context) {
         return result
     }
 
-    private fun startRecognizerInternal(language: AssistantLanguage) {
-        mainHandler.post {
+    private fun startRecognizerInternal(
+        language: AssistantLanguage,
+        resetRetryCount: Boolean
+    ) {
+        activeLanguage = language
+        if (resetRetryCount) {
+            prematureRetryCount = 0
+        }
+        speechDetectedInSession = false
+        listenStartElapsedMs = SystemClock.elapsedRealtime()
+
+        val launch: () -> Unit = {
             if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
                 _state.update {
                     it.copy(
@@ -170,59 +220,64 @@ class VoiceInputManager(context: Context) {
                     pendingOneShot = null
                     it.complete(Result.failure(IllegalStateException("Speech recognition unavailable.")))
                 }
-                return@post
-            }
-
-            try {
-                if (speechRecognizer == null) {
-                    speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
-                        setRecognitionListener(recognitionListener)
+            } else {
+                try {
+                    if (speechRecognizer == null) {
+                        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
+                            setRecognitionListener(recognitionListener)
+                        }
+                    } else {
+                        speechRecognizer?.cancel()
                     }
-                } else {
-                    speechRecognizer?.cancel()
-                }
 
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(
-                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                    )
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.speechTag)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.speechTag)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 800L)
-                }
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(
+                            RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                            RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                        )
+                        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.speechTag)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.speechTag)
+                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_000L)
+                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_600L)
+                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4_000L)
+                    }
 
-                _state.update {
-                    it.copy(
-                        isAvailable = true,
-                        isListening = true,
-                        partialTranscript = "",
-                        errorMessage = null
-                    )
-                }
-                speechRecognizer?.startListening(intent)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to start SpeechRecognizer", e)
-                _state.update {
-                    it.copy(
-                        isListening = false,
-                        rmsDb = 0f,
-                        errorMessage = e.localizedMessage ?: "Could not start voice input."
-                    )
-                }
-                pendingOneShot?.let {
-                    pendingOneShot = null
-                    it.complete(Result.failure(e))
+                    _state.update {
+                        it.copy(
+                            isAvailable = true,
+                            isListening = true,
+                            partialTranscript = "",
+                            errorMessage = null
+                        )
+                    }
+                    speechRecognizer?.startListening(intent)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to start SpeechRecognizer", e)
+                    _state.update {
+                        it.copy(
+                            isListening = false,
+                            rmsDb = 0f,
+                            errorMessage = e.localizedMessage ?: "Could not start voice input."
+                        )
+                    }
+                    pendingOneShot?.let {
+                        pendingOneShot = null
+                        it.complete(Result.failure(e))
+                    }
                 }
             }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            launch()
+        } else {
+            mainHandler.post(launch)
         }
     }
 
     fun stopListening() {
+        mainHandler.removeCallbacks(retryStartRunnable)
         pendingOneShot?.let {
             pendingOneShot = null
             it.complete(Result.failure(IllegalStateException("Stopped listening.")))

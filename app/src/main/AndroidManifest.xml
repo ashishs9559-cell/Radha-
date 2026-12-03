@@ -102,6 +102,10 @@
             android:name=".call.CallActionReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".control.ReminderBroadcastReceiver"
+            android:exported="false" />
+
         <service
             android:name=".call.ActiveCallAssistantService"
             android:exported="false"

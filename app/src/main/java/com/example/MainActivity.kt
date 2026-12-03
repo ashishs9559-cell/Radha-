@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
             callSummaryRepository = RadhaAppGraph.callSummaryRepository,
             appController = RadhaAppGraph.appController,
             screenAutomationCoordinator = RadhaAppGraph.screenAutomationCoordinator,
+            reminderScheduler = RadhaAppGraph.reminderScheduler,
             releaseAudioManagersOnClear = false,
             isAppForegroundFlow = RadhaAppGraph.backgroundVoiceCoordinator.isMainActivityInForeground
         )

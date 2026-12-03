@@ -60,7 +60,7 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
         private const val FIRST_CHUNK_TIMEOUT_MS = 4_800L
 
         private val DEVANAGARI_REGEX = Regex("[\\u0900-\\u097F]")
-        private val MARKDOWN_REGEX = Regex("(\\*\\*|__|\\*|_|`|#+\\s?|\\[SAVE_MEMORY:[^\\]]*\\]|\\[APP_ACTION:[^\\]]*\\])")
+        private val MARKDOWN_REGEX = Regex("(\\*\\*|__|\\*|_|`|#+\\s?|\\[SAVE_MEMORY:[^\\]]*\\]|\\[SAVE_REMINDER:[^\\]]*\\]|\\[APP_ACTION:[^\\]]*\\])")
         private val URL_REGEX = Regex("https?://\\S+")
         private val EMOJI_REGEX = Regex("[\\x{1F300}-\\x{1FAFF}\\x{2600}-\\x{27BF}]")
 
@@ -161,8 +161,8 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
         messageId: Long? = null,
         preferredLanguage: AssistantLanguage = AssistantLanguage.AUTO,
         femalePreferred: Boolean = true,
-        speechRate: Float = 1.02f,
-        speechPitch: Float = 1.02f,
+        speechRate: Float = 1.06f,
+        speechPitch: Float = 1.07f,
         humanAiVoice: Boolean = true,
         voicePersona: VoicePersona = VoicePersona.WARM_SWEET,
         forPhoneCall: Boolean = false
@@ -193,8 +193,8 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
         messageId: Long? = null,
         preferredLanguage: AssistantLanguage = AssistantLanguage.AUTO,
         femalePreferred: Boolean = true,
-        speechRate: Float = 1.02f,
-        speechPitch: Float = 1.02f,
+        speechRate: Float = 1.06f,
+        speechPitch: Float = 1.07f,
         humanAiVoice: Boolean = true,
         voicePersona: VoicePersona = VoicePersona.WARM_SWEET,
         forPhoneCall: Boolean = false
@@ -252,6 +252,7 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
                 messageId = messageId,
                 voicePersona = voicePersona,
                 speechRate = speechRate,
+                speechPitch = speechPitch,
                 forPhoneCall = forPhoneCall
             )
             if (playedHumanVoice) return
@@ -289,6 +290,7 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
         messageId: Long?,
         voicePersona: VoicePersona,
         speechRate: Float,
+        speechPitch: Float,
         forPhoneCall: Boolean
     ): Boolean {
         val voiceName = voicePersona.geminiVoiceName
@@ -315,6 +317,7 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
                         if (part is InlineDataPart && part.inlineData.isNotEmpty()) {
                             val currentTrack = track ?: createStreamingAudioTrack(
                                 speechRate = speechRate,
+                                speechPitch = speechPitch,
                                 forPhoneCall = forPhoneCall
                             ).also {
                                 track = it
@@ -390,11 +393,11 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
         isHindiOrHinglish: Boolean
     ): String {
         val languageNote = if (isHindiOrHinglish) {
-            "Use natural, fluent everyday Indian conversational Hindi and English pronunciation, never robotic."
+            "Use fluent everyday Indian Hindi/Hinglish pronunciation with soft, warm feminine emotion."
         } else {
-            "Speak smoothly with natural human warmth, subtle conversational cadence, and never sound robotic."
+            "Speak swiftly with soft feminine sweetness and genuine human warmth."
         }
-        return "${persona.stylePrompt}. $languageNote Speak this naturally:\n$cleanedText"
+        return "${persona.stylePrompt}. $languageNote Reply:\n$cleanedText"
     }
 
     @OptIn(PublicPreviewAPI::class)
@@ -414,12 +417,16 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
-    private fun createStreamingAudioTrack(speechRate: Float, forPhoneCall: Boolean): AudioTrack {
+    private fun createStreamingAudioTrack(
+        speechRate: Float,
+        speechPitch: Float,
+        forPhoneCall: Boolean
+    ): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(
             GEMINI_SAMPLE_RATE_HZ,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(8_192)
+        ).coerceAtLeast(4_096)
 
         val usage = when {
             forPhoneCall -> AudioAttributes.USAGE_VOICE_COMMUNICATION
@@ -441,19 +448,20 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(minBuf * 2)
+            .setBufferSizeInBytes(minBuf)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
 
-        val clampedRate = speechRate.coerceIn(0.75f, 1.5f)
-        if (abs(clampedRate - 1.0f) > 0.08f) {
+        val clampedRate = speechRate.coerceIn(0.8f, 1.5f)
+        val clampedPitch = speechPitch.coerceIn(0.88f, 1.18f)
+        if (abs(clampedRate - 1.0f) > 0.02f || abs(clampedPitch - 1.0f) > 0.02f) {
             try {
                 track.playbackParams = PlaybackParams().apply {
                     speed = clampedRate
-                    pitch = 1.0f
+                    pitch = clampedPitch
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Unable to apply PlaybackParams speed=$clampedRate", e)
+                Log.w(TAG, "Unable to apply PlaybackParams speed=$clampedRate pitch=$clampedPitch", e)
             }
         }
         return track
@@ -488,10 +496,10 @@ class TextToSpeechManager(context: Context) : TextToSpeech.OnInitListener {
             engine.voice = chosenVoice
         }
 
-        // Natural conversational cadence on device neural female fallback
-        val effectiveRate = speechRate.coerceIn(0.8f, 1.5f)
+        // Natural sweet conversational cadence on device neural female fallback
+        val effectiveRate = speechRate.coerceIn(0.90f, 1.50f)
         val effectivePitch = if (femalePreferred) {
-            speechPitch.coerceIn(0.96f, 1.16f)
+            speechPitch.coerceIn(1.02f, 1.20f)
         } else {
             speechPitch.coerceIn(0.85f, 1.16f)
         }

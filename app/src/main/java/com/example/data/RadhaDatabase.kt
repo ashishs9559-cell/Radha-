@@ -49,7 +49,8 @@ data class PersonalMemoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val content: String,
     val category: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val remindAtMillis: Long? = null
 )
 
 @Entity(tableName = "call_summaries")
@@ -135,6 +136,12 @@ interface MemoryDao {
     @Query("SELECT * FROM personal_memories ORDER BY createdAt DESC, id DESC LIMIT :limit")
     suspend fun getRecentMemories(limit: Int = 20): List<PersonalMemoryEntity>
 
+    @Query("SELECT * FROM personal_memories WHERE remindAtMillis IS NOT NULL AND remindAtMillis > :nowMillis ORDER BY remindAtMillis ASC")
+    suspend fun getScheduledReminders(nowMillis: Long): List<PersonalMemoryEntity>
+
+    @Query("SELECT * FROM personal_memories WHERE id = :id LIMIT 1")
+    suspend fun getMemoryById(id: Long): PersonalMemoryEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMemory(memory: PersonalMemoryEntity): Long
 
@@ -167,7 +174,7 @@ interface CallSummaryDao {
         PersonalMemoryEntity::class,
         CallSummaryEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class RadhaDatabase : RoomDatabase() {
@@ -209,6 +216,12 @@ abstract class RadhaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `personal_memories` ADD COLUMN `remindAtMillis` INTEGER DEFAULT NULL")
+            }
+        }
+
         fun getInstance(context: Context): RadhaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -216,7 +229,7 @@ abstract class RadhaDatabase : RoomDatabase() {
                     RadhaDatabase::class.java,
                     "radha_ai_database"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

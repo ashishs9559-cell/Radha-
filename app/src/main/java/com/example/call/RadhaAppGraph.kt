@@ -5,6 +5,7 @@ import android.content.Context
 import com.example.ai.FirebaseRadhaAiService
 import com.example.ai.RadhaAiService
 import com.example.control.AndroidAppController
+import com.example.control.ReminderScheduler
 import com.example.control.ScreenAutomationCoordinator
 import com.example.data.CallSummaryRepository
 import com.example.data.ChatRepository
@@ -54,6 +55,8 @@ object RadhaAppGraph {
         private set
     lateinit var backgroundVoiceCoordinator: BackgroundVoiceCoordinator
         private set
+    lateinit var reminderScheduler: ReminderScheduler
+        private set
 
     fun ensureInitialized(context: Context) {
         if (initialized) return
@@ -87,6 +90,7 @@ object RadhaAppGraph {
                 callSummaryRepository = callSummaryRepository
             )
             overlayManager = RadhaFloatingOverlayManager(appContext)
+            reminderScheduler = ReminderScheduler(appContext)
             backgroundVoiceCoordinator = BackgroundVoiceCoordinator(
                 context = appContext,
                 chatRepository = chatRepository,
@@ -99,7 +103,8 @@ object RadhaAppGraph {
                 wakeWordManager = wakeWordManager,
                 callAssistantCoordinator = callAssistantCoordinator,
                 memoryRepository = memoryRepository,
-                overlayManager = overlayManager
+                overlayManager = overlayManager,
+                reminderScheduler = reminderScheduler
             )
             backgroundVoiceCoordinator.startCollecting()
             initialized = true
