@@ -29,7 +29,10 @@ data class VoiceInputState(
     val errorMessage: String? = null
 )
 
-class VoiceInputManager(context: Context) {
+class VoiceInputManager(
+    context: Context,
+    private val voiceSessionManager: VoiceSessionManager? = null
+) {
 
     companion object {
         private const val TAG = "VoiceInputManager"
@@ -38,6 +41,7 @@ class VoiceInputManager(context: Context) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
+    private var preferOfflineForSession = false
 
     private val _state = MutableStateFlow(
         VoiceInputState(isAvailable = SpeechRecognizer.isRecognitionAvailable(appContext))
@@ -88,6 +92,23 @@ class VoiceInputManager(context: Context) {
 
         override fun onError(error: Int) {
             val elapsed = SystemClock.elapsedRealtime() - listenStartElapsedMs
+            val isNetworkFailure = error == SpeechRecognizer.ERROR_NETWORK ||
+                error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+            if (isNetworkFailure && !preferOfflineForSession && prematureRetryCount == 0 && pendingOneShot == null) {
+                preferOfflineForSession = true
+                prematureRetryCount = 1
+                Log.w(TAG, "Speech network error=$error; retrying with EXTRA_PREFER_OFFLINE=true")
+                try {
+                    speechRecognizer?.cancel()
+                    speechRecognizer?.destroy()
+                } catch (_: Exception) {
+                }
+                speechRecognizer = null
+                mainHandler.removeCallbacks(retryStartRunnable)
+                mainHandler.postDelayed(retryStartRunnable, 200L)
+                return
+            }
+
             val isTransientHandoff = (
                 error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                     error == SpeechRecognizer.ERROR_CLIENT ||
@@ -109,7 +130,8 @@ class VoiceInputManager(context: Context) {
                 return
             }
 
-            val message = mapSpeechError(error)
+            val mappedVoiceError = VoiceErrorHandler.fromSpeechRecognizerCode(error)
+            val message = if (error == SpeechRecognizer.ERROR_CLIENT) null else mappedVoiceError.messageFor(activeLanguage)
             Log.w(TAG, "SpeechRecognizer error code=$error ($message)")
             _state.update {
                 it.copy(
@@ -118,6 +140,9 @@ class VoiceInputManager(context: Context) {
                     partialTranscript = "",
                     errorMessage = if (pendingOneShot != null) null else message
                 )
+            }
+            if (pendingOneShot == null) {
+                voiceSessionManager?.reportError(mappedVoiceError)
             }
             val deferred = pendingOneShot
             if (deferred != null) {
@@ -203,6 +228,7 @@ class VoiceInputManager(context: Context) {
         activeLanguage = language
         if (resetRetryCount) {
             prematureRetryCount = 0
+            preferOfflineForSession = false
         }
         speechDetectedInSession = false
         listenStartElapsedMs = SystemClock.elapsedRealtime()
@@ -239,6 +265,9 @@ class VoiceInputManager(context: Context) {
                         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.speechTag)
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.speechTag)
+                        if (preferOfflineForSession) {
+                            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                        }
                         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_000L)
                         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_600L)
                         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4_000L)
@@ -252,6 +281,7 @@ class VoiceInputManager(context: Context) {
                             errorMessage = null
                         )
                     }
+                    voiceSessionManager?.enterRecording()
                     speechRecognizer?.startListening(intent)
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to start SpeechRecognizer", e)
@@ -305,24 +335,5 @@ class VoiceInputManager(context: Context) {
             }
             speechRecognizer = null
         }
-    }
-
-    private fun mapSpeechError(error: Int): String? = when (error) {
-        SpeechRecognizer.ERROR_AUDIO -> "Audio recording error. Please check your microphone."
-        SpeechRecognizer.ERROR_CLIENT -> null
-        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
-            "Microphone permission is required for voice input."
-        SpeechRecognizer.ERROR_NETWORK,
-        SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-            "Speech recognition needs an internet connection."
-        SpeechRecognizer.ERROR_NO_MATCH ->
-            "I couldn't catch that. Please speak clearly and try again."
-        SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
-            "Voice input is busy. Please wait a moment and try again."
-        SpeechRecognizer.ERROR_SERVER ->
-            "Speech recognition server error. Please try again."
-        SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-            "No speech detected. Tap the mic when you're ready to speak."
-        else -> "Voice input encountered an error ($error). Please try again."
     }
 }

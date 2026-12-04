@@ -135,7 +135,10 @@ object VadFrameAnalyzer {
  * Android's [SpeechRecognizer] is only opened when real voice-band speech occurs, eliminating
  * repeated mic ON/OFF toggling during silence or ambient room noise.
  */
-class WakeWordManager(context: Context) {
+class WakeWordManager(
+    context: Context,
+    private val voiceSessionManager: VoiceSessionManager? = null
+) {
 
     companion object {
         private const val TAG = "WakeWordManager"
@@ -468,6 +471,7 @@ class WakeWordManager(context: Context) {
 
             activeAudioRecord = recorder
             recorder.startRecording()
+            voiceSessionManager?.enterWakeWordListening()
             _state.update { it.copy(isListeningForWakeWord = true, isPaused = false) }
 
             val frame = ShortArray(VAD_FRAME_SAMPLES)
@@ -477,6 +481,10 @@ class WakeWordManager(context: Context) {
             var speechDetected = false
 
             while (scope.isActive && shouldRun && !isPausedExternally && !triggerLock) {
+                if (voiceSessionManager?.shouldWakeWordPause() == true) {
+                    delay(80L)
+                    continue
+                }
                 val read = recorder.read(frame, 0, frame.size)
                 if (read <= 0) {
                     delay(40L)
@@ -499,7 +507,8 @@ class WakeWordManager(context: Context) {
 
                 val threshold = max(MIN_SPEECH_RMS, calibratedNoiseFloor * 3.0)
                 val inCooldown =
-                    (SystemClock.elapsedRealtime() - lastSpeechCheckFinishedMs) < MIN_SPEECH_CHECK_COOLDOWN_MS
+                    (SystemClock.elapsedRealtime() - lastSpeechCheckFinishedMs) < MIN_SPEECH_CHECK_COOLDOWN_MS ||
+                        voiceSessionManager?.isWithinTtsEchoCooldown() == true
 
                 if (!inCooldown && VadFrameAnalyzer.isVoiceBandEnergy(stats, threshold)) {
                     consecutiveSpeech++

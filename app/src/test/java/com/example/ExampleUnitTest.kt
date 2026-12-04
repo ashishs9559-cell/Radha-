@@ -260,4 +260,220 @@ class ExampleUnitTest {
         val speechStats = com.example.voice.VadFrameAnalyzer.analyze(speechFrame, speechFrame.size)
         org.junit.Assert.assertTrue(com.example.voice.VadFrameAnalyzer.isVoiceBandEnergy(speechStats, 820.0))
     }
+
+    @Test
+    fun `understanding engine detects emotion, asks clarification for Prayagraj reminder, and resolves follow-up time`() {
+        val engine = com.example.ai.brain.UnderstandingEngine()
+
+        val firstTurn = engine.understand(
+            rawInput = "Radha, kal subah mujhe Prayagraj jaane ki yaad dilana",
+            preferredLanguage = com.example.data.AssistantLanguage.AUTO,
+            recentHistory = emptyList(),
+            pendingDraft = null
+        )
+        assertEquals(com.example.ai.brain.BrainIntent.CLARIFICATION_NEEDED, firstTurn.intent)
+        org.junit.Assert.assertNotNull(firstTurn.clarificationPrompt)
+        org.junit.Assert.assertNotNull(firstTurn.pendingReminderDraft)
+        org.junit.Assert.assertTrue(firstTurn.pendingReminderDraft!!.topic.contains("Prayagraj", ignoreCase = true))
+
+        val followUpTurn = engine.understand(
+            rawInput = "7 baje",
+            preferredLanguage = com.example.data.AssistantLanguage.AUTO,
+            recentHistory = emptyList(),
+            pendingDraft = firstTurn.pendingReminderDraft
+        )
+        assertEquals(com.example.ai.brain.BrainIntent.REMINDER, followUpTurn.intent)
+        org.junit.Assert.assertTrue(followUpTurn.isFollowUp)
+        org.junit.Assert.assertNotNull(followUpTurn.explicitReminder)
+        org.junit.Assert.assertTrue(followUpTurn.explicitReminder!!.second.contains("Prayagraj", ignoreCase = true))
+
+        val stressedTurn = engine.understand(
+            rawInput = "Aaj bahut tension aur stress ho raha hai",
+            preferredLanguage = com.example.data.AssistantLanguage.AUTO,
+            recentHistory = emptyList(),
+            pendingDraft = null
+        )
+        assertEquals(com.example.ai.brain.DetectedUserEmotion.STRESSED_ANXIOUS, stressedTurn.emotion)
+    }
+
+    @Test
+    fun `command registry resolves battery, navigation, SMS draft, and delegated media commands`() {
+        assertEquals(
+            com.example.commands.RegisteredCommand.BatteryStatus,
+            com.example.commands.CommandRegistry.resolveCommand("Phone ki battery kitni hai?")
+        )
+        assertEquals(
+            com.example.commands.RegisteredCommand.BatteryStatus,
+            com.example.commands.CommandRegistry.resolveCommand("battery kitni hai")
+        )
+        val nav = com.example.commands.CommandRegistry.resolveCommand("Navigate to Prayagraj Junction")
+        org.junit.Assert.assertTrue(nav is com.example.commands.RegisteredCommand.NavigateToPlace)
+        assertEquals("Prayagraj Junction", (nav as com.example.commands.RegisteredCommand.NavigateToPlace).destination)
+
+        val sms = com.example.commands.CommandRegistry.resolveCommand("Send SMS to 9876543210 saying I will reach in 10 mins")
+        org.junit.Assert.assertTrue(sms is com.example.commands.RegisteredCommand.PrepareMessage)
+        assertEquals("9876543210", (sms as com.example.commands.RegisteredCommand.PrepareMessage).recipientHint)
+
+        assertEquals(
+            com.example.commands.RegisteredCommand.DelegatedAppOrScreenControl,
+            com.example.commands.CommandRegistry.resolveCommand("Play latest songs on YouTube")
+        )
+    }
+
+    @Test
+    fun `voice session manager enforces state machine transitions and tts echo cooldown`() {
+        val manager = com.example.voice.VoiceSessionManager(audioFocusManager = null)
+        assertEquals(com.example.voice.VoiceSessionPhase.IDLE, manager.sessionState.value.phase)
+
+        manager.enterWakeWordListening()
+        assertEquals(com.example.voice.VoiceSessionPhase.WAKE_WORD_LISTENING, manager.sessionState.value.phase)
+        org.junit.Assert.assertFalse(manager.shouldWakeWordPause())
+
+        manager.enterRecording(owner = "FOREGROUND_VOICE", armContinuousFollowUp = true)
+        assertEquals(com.example.voice.VoiceSessionPhase.RECORDING, manager.sessionState.value.phase)
+        org.junit.Assert.assertTrue(manager.shouldWakeWordPause())
+
+        manager.enterProcessing()
+        assertEquals(com.example.voice.VoiceSessionPhase.PROCESSING, manager.sessionState.value.phase)
+
+        manager.enterSpeaking()
+        assertEquals(com.example.voice.VoiceSessionPhase.SPEAKING, manager.sessionState.value.phase)
+
+        manager.onSpeakingFinished(nowElapsedMs = 10_000L)
+        org.junit.Assert.assertTrue(manager.isWithinTtsEchoCooldown(nowElapsedMs = 10_200L))
+        org.junit.Assert.assertFalse(manager.isWithinTtsEchoCooldown(nowElapsedMs = 10_600L))
+
+        manager.endConversationSession(keepWakeArmed = true)
+        assertEquals(com.example.voice.VoiceSessionPhase.WAKE_WORD_LISTENING, manager.sessionState.value.phase)
+        org.junit.Assert.assertFalse(manager.sessionState.value.continuousConversationArmed)
+    }
+
+    @Test
+    fun `provider manager falls back to offline provider on host failure and surfaces non-transport errors`() {
+        kotlinx.coroutines.runBlocking {
+            val offlineHostProvider = object : com.example.ai.providers.AIProvider {
+                override val providerId: String = "mock_online"
+                override val isOnlineRequired: Boolean = true
+                override fun isAvailable(): Boolean = true
+                override fun streamReply(request: com.example.ai.providers.AIRequest): kotlinx.coroutines.flow.Flow<String> =
+                    kotlinx.coroutines.flow.flow {
+                        throw java.net.UnknownHostException("Unable to resolve host")
+                    }
+            }
+            val pmFallback = com.example.ai.providers.ProviderManager(
+                context = null,
+                primaryProvider = offlineHostProvider,
+                offlineProvider = com.example.ai.providers.OfflineAIProvider(null)
+            )
+            var collected: com.example.ai.providers.ProviderStreamEvent? = null
+            pmFallback.streamWithFallback(
+                com.example.ai.providers.AIRequest(
+                    userMessage = "Abhi time kya hai?",
+                    history = emptyList(),
+                    preferredLanguage = com.example.data.AssistantLanguage.HINDI,
+                    ownerName = "Ashish",
+                    memories = emptyList(),
+                    liveContext = "",
+                    brainGuidance = ""
+                )
+            ).collect { collected = it }
+            val result = requireNotNull(collected)
+            org.junit.Assert.assertTrue(result.isOfflineFallback)
+            assertEquals("radha_offline_local", result.providerId)
+            org.junit.Assert.assertTrue(result.accumulatedText.contains("Ashish"))
+
+            val nonTransportProvider = object : com.example.ai.providers.AIProvider {
+                override val providerId: String = "mock_auth_fail"
+                override val isOnlineRequired: Boolean = true
+                override fun isAvailable(): Boolean = true
+                override fun streamReply(request: com.example.ai.providers.AIRequest): kotlinx.coroutines.flow.Flow<String> =
+                    kotlinx.coroutines.flow.flow {
+                        throw IllegalStateException("Network unavailable")
+                    }
+            }
+            val pmStrict = com.example.ai.providers.ProviderManager(
+                context = null,
+                primaryProvider = nonTransportProvider
+            )
+            var thrown: Throwable? = null
+            try {
+                pmStrict.streamWithFallback(
+                    com.example.ai.providers.AIRequest(
+                        userMessage = "Hello",
+                        history = emptyList(),
+                        preferredLanguage = com.example.data.AssistantLanguage.ENGLISH,
+                        ownerName = "Ashish",
+                        memories = emptyList(),
+                        liveContext = "",
+                        brainGuidance = ""
+                    )
+                ).collect { }
+            } catch (e: Throwable) {
+                thrown = e
+            }
+            org.junit.Assert.assertTrue(thrown is IllegalStateException)
+        }
+    }
+
+    @Test
+    fun `radha brain enforces safety confirmation and handles multi-turn clarification cleanly`() {
+        kotlinx.coroutines.runBlocking {
+            var providerCalls = 0
+            val fakeProvider = object : com.example.ai.providers.AIProvider {
+                override val providerId: String = "fake_gemini"
+                override val isOnlineRequired: Boolean = true
+                override fun isAvailable(): Boolean = true
+                override fun streamReply(request: com.example.ai.providers.AIRequest): kotlinx.coroutines.flow.Flow<String> =
+                    kotlinx.coroutines.flow.flow {
+                        providerCalls++
+                        emit("जी ${request.ownerName}, सब ठीक है!")
+                    }
+            }
+            val brain = com.example.ai.brain.RadhaBrain(
+                providerManager = com.example.ai.providers.ProviderManager(
+                    context = null,
+                    primaryProvider = fakeProvider
+                )
+            )
+
+            // 1. Sensitive payment triggers safety gate without calling AI provider
+            val safetyEvents = mutableListOf<com.example.ai.brain.BrainOutputEvent>()
+            brain.processTurn(
+                rawInput = "Pay 500 via UPI to Ramesh",
+                history = emptyList(),
+                preferredLanguage = com.example.data.AssistantLanguage.HINDI,
+                ownerName = "Ashish"
+            ).collect { safetyEvents.add(it) }
+            assertEquals(0, providerCalls)
+            assertEquals(1, safetyEvents.size)
+            org.junit.Assert.assertTrue(safetyEvents.first() is com.example.ai.brain.BrainOutputEvent.RequireSecurityConfirmation)
+
+            // 2. Ambiguous reminder triggers local clarification and saves pending draft in ContextManager
+            val clarifyEvents = mutableListOf<com.example.ai.brain.BrainOutputEvent>()
+            brain.processTurn(
+                rawInput = "Radha, kal subah mujhe Prayagraj jaane ki yaad dilana",
+                history = emptyList(),
+                preferredLanguage = com.example.data.AssistantLanguage.HINDI,
+                ownerName = "Ashish"
+            ).collect { clarifyEvents.add(it) }
+            assertEquals(0, providerCalls)
+            val reply = clarifyEvents.filterIsInstance<com.example.ai.brain.BrainOutputEvent.CompletedReply>().firstOrNull()
+            org.junit.Assert.assertNotNull(reply)
+            org.junit.Assert.assertTrue(reply!!.shouldContinueListening)
+            org.junit.Assert.assertNotNull(brain.contextManager.pendingReminderDraft)
+
+            // 3. Normal conversational question flows cleanly to provider
+            val chatEvents = mutableListOf<com.example.ai.brain.BrainOutputEvent>()
+            brain.processTurn(
+                rawInput = "Kya haal hai Radha?",
+                history = emptyList(),
+                preferredLanguage = com.example.data.AssistantLanguage.HINDI,
+                ownerName = "Ashish"
+            ).collect { chatEvents.add(it) }
+            assertEquals(1, providerCalls)
+            val finalReply = chatEvents.filterIsInstance<com.example.ai.brain.BrainOutputEvent.CompletedReply>().first()
+            assertEquals("जी Ashish, सब ठीक है!", finalReply.text)
+            assertEquals("fake_gemini", finalReply.providerId)
+        }
+    }
 }

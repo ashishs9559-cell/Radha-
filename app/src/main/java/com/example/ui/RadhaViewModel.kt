@@ -13,8 +13,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.ai.RadhaAiService
+import com.example.ai.brain.BrainOutputEvent
+import com.example.ai.brain.ContextManager
+import com.example.ai.brain.MemoryEngine
+import com.example.ai.brain.RadhaBrain
+import com.example.ai.providers.GeminiProvider
+import com.example.ai.providers.ProviderManager
 import com.example.call.CallAssistantCoordinator
 import com.example.call.WakeWordService
+import com.example.commands.CommandRouter
 import com.example.control.AndroidAppController
 import com.example.control.AppControlCommand
 import com.example.control.ConnectedAppStatus
@@ -23,7 +30,6 @@ import com.example.control.RadhaAccessibilityService
 import com.example.control.ReminderScheduler
 import com.example.control.ReminderTimeParser
 import com.example.control.ScreenAutomationCoordinator
-import com.example.control.ScreenCommandParser
 import com.example.data.AssistantLanguage
 import com.example.data.CallApprovalMode
 import com.example.data.CallPermissionStatus
@@ -47,9 +53,9 @@ import com.example.data.VoicePersona
 import com.example.data.WeatherUiState
 import kotlin.math.roundToInt
 import com.example.security.PendingSecurityConfirmation
-import com.example.security.SecurityConfirmationGuard
 import com.example.voice.TextToSpeechManager
 import com.example.voice.VoiceInputManager
+import com.example.voice.VoiceSessionManager
 import com.example.voice.WakeWordManager
 import com.example.voice.WakeWordState
 import kotlinx.coroutines.CancellationException
@@ -146,24 +152,25 @@ class RadhaViewModel(
     private val isAppForegroundFlow: StateFlow<Boolean>? = null,
     private val screenAutomationCoordinator: ScreenAutomationCoordinator? = null,
     private val weatherService: LiveWeatherService = OpenMeteoWeatherService(),
-    private val reminderScheduler: ReminderScheduler? = null
+    private val reminderScheduler: ReminderScheduler? = null,
+    private val radhaBrain: RadhaBrain? = null,
+    private val voiceSessionManager: VoiceSessionManager? = null
 ) : ViewModel() {
 
     companion object {
         private const val TAG = "RadhaViewModel"
-        private val SAVE_MEMORY_REGEX = Regex(
-            pattern = "\\[SAVE_MEMORY:\\s*([A-Z_]+)\\s*\\|\\s*(.+?)\\]",
-            options = setOf(RegexOption.IGNORE_CASE)
+    }
+
+    private val effectiveBrain: RadhaBrain by lazy {
+        radhaBrain ?: RadhaBrain(
+            contextManager = ContextManager(),
+            memoryEngine = MemoryEngine(memoryRepository, reminderScheduler),
+            commandRouter = CommandRouter(null, appController, screenAutomationCoordinator),
+            providerManager = ProviderManager(
+                context = null,
+                primaryProvider = GeminiProvider(aiService)
+            )
         )
-        private val SAVE_REMINDER_REGEX = Regex(
-            pattern = "\\[SAVE_REMINDER:\\s*(.+?)\\s*\\|\\s*(.+?)\\]",
-            options = setOf(RegexOption.IGNORE_CASE)
-        )
-        private val APP_ACTION_REGEX = Regex(
-            pattern = "\\[APP_ACTION:\\s*([A-Z_]+)\\s*\\|\\s*(.+?)\\]",
-            options = setOf(RegexOption.IGNORE_CASE)
-        )
-        private val PARTIAL_DIRECTIVE_REGEX = Regex("\\[(?:SAVE_MEMORY|SAVE_REMINDER|APP_ACTION)[^\\]]*$")
     }
 
     private val activeSessionIdFlow = MutableStateFlow<Long?>(null)
@@ -179,6 +186,10 @@ class RadhaViewModel(
     private var startListeningJob: Job? = null
     @Volatile
     private var handlingWakePrompt = false
+    @Volatile
+    private var voiceTurnInitiatedSession = false
+    @Volatile
+    private var pendingSecurityFromVoice = false
 
     private val messagesFlow = activeSessionIdFlow
         .filterNotNull()
@@ -282,15 +293,14 @@ class RadhaViewModel(
         }
 
         viewModelScope.launch {
-            val pendingReminders = memoryRepository?.getScheduledReminders().orEmpty()
-            reminderScheduler?.reschedulePending(pendingReminders)
+            effectiveBrain.memoryEngine.rescheduleAllPending()
         }
 
         refreshWeather(speakSummary = false)
 
         viewModelScope.launch {
             voiceInputManager.finalTranscripts.collect { spokenText ->
-                sendMessage(spokenText)
+                sendMessageInternal(spokenText, skipSecurityCheck = false, fromVoice = true)
             }
         }
 
@@ -310,7 +320,7 @@ class RadhaViewModel(
 
                         val cmd = event.commandText?.trim()
                         if (!cmd.isNullOrBlank()) {
-                            sendMessage(cmd)
+                            sendMessageInternal(cmd, skipSecurityCheck = false, fromVoice = true)
                         } else {
                             val s = settingsFlow.value
                             transientState.update {
@@ -325,6 +335,7 @@ class RadhaViewModel(
                                 humanAiVoice = s.humanAiVoiceEnabled,
                                 voicePersona = s.voicePersona
                             )
+                            delay(VoiceSessionManager.DEFAULT_TTS_ECHO_COOLDOWN_MS)
                             startListening()
                         }
                     } finally {
@@ -362,15 +373,25 @@ class RadhaViewModel(
     }
 
     fun sendMessage(rawText: String, skipSecurityCheck: Boolean = false) {
+        sendMessageInternal(rawText = rawText, skipSecurityCheck = skipSecurityCheck, fromVoice = false)
+    }
+
+    private fun sendMessageInternal(
+        rawText: String,
+        skipSecurityCheck: Boolean,
+        fromVoice: Boolean
+    ) {
         val text = rawText.trim()
         if (text.isEmpty() || transientState.value.isThinking) return
 
+        voiceTurnInitiatedSession = fromVoice
         ttsManager.stop()
         voiceInputManager.clearError()
 
         if (!skipSecurityCheck) {
-            val securityCheck = SecurityConfirmationGuard.inspectUserRequest(text)
+            val securityCheck = effectiveBrain.inspectSafety(text)
             if (securityCheck != null) {
+                pendingSecurityFromVoice = fromVoice
                 transientState.update { it.copy(pendingSecurityConfirmation = securityCheck) }
                 return
             }
@@ -386,79 +407,13 @@ class RadhaViewModel(
             val currentSettings = settingsFlow.value
 
             chatRepository.addUserMessage(sessionId, text)
-
-            // 1. Multi-step Accessibility Screen Control & Direct Android App Control
-            if (ScreenCommandParser.parseCommand(text) != null) {
-                transientState.update {
-                    it.copy(
-                        isThinking = true,
-                        streamingText = "",
-                        actionStatusMessage = null,
-                        errorMessage = null,
-                        lastFailedPrompt = null,
-                        orbFocusExpanded = false
-                    )
-                }
-            }
-            val directAppResult = screenAutomationCoordinator?.tryHandleScreenCommand(
-                rawInput = text,
-                preferredLanguage = currentSettings.language
-            ) ?: appController?.tryHandleDirectCommand(text)
-            if (directAppResult != null && directAppResult.handled) {
-                val savedId = chatRepository.addAssistantMessage(sessionId, directAppResult.feedbackMessage)
-                transientState.update {
-                    it.copy(
-                        isThinking = false,
-                        streamingText = "",
-                        actionStatusMessage = directAppResult.feedbackMessage,
-                        errorMessage = if (directAppResult.success) null else directAppResult.feedbackMessage,
-                        lastFailedPrompt = null,
-                        orbFocusExpanded = false
-                    )
-                }
-                if (currentSettings.autoSpeak) {
-                    ttsManager.speak(
-                        text = directAppResult.feedbackMessage,
-                        messageId = savedId,
-                        preferredLanguage = currentSettings.language,
-                        femalePreferred = currentSettings.femaleVoicePreferred,
-                        speechRate = currentSettings.speechRate,
-                        speechPitch = currentSettings.speechPitch,
-                        humanAiVoice = currentSettings.humanAiVoiceEnabled,
-                        voicePersona = currentSettings.voicePersona
-                    )
-                }
-                return@launch
-            }
-
-            // 2. Capture explicit timed reminders or memory hints locally right away
-            val extractedReminder = ReminderTimeParser.extractReminderFromNaturalText(text)
-            var localReminderScheduled = false
-            if (extractedReminder != null) {
-                val (dueAtMillis, label) = extractedReminder
-                val savedId = memoryRepository?.addMemory(label, MemoryCategory.TASK, dueAtMillis)
-                if (savedId != null) {
-                    reminderScheduler?.scheduleReminder(savedId, label, dueAtMillis)
-                    localReminderScheduled = true
-                    transientState.update {
-                        it.copy(
-                            actionStatusMessage = "Reminder set (${ReminderScheduler.formatScheduleTime(dueAtMillis)}): $label"
-                        )
-                    }
-                }
-            } else {
-                extractExplicitMemory(text)?.let { (cat, fact) ->
-                    memoryRepository?.addMemory(fact, cat)
-                }
-            }
-
-            val recentMemories = memoryRepository?.getRecentMemories(15).orEmpty()
+            voiceSessionManager?.enterProcessing()
 
             transientState.update {
                 it.copy(
                     isThinking = true,
                     streamingText = "",
-                    actionStatusMessage = if (localReminderScheduled) it.actionStatusMessage else null,
+                    actionStatusMessage = null,
                     errorMessage = null,
                     lastFailedPrompt = null,
                     orbFocusExpanded = false
@@ -466,50 +421,90 @@ class RadhaViewModel(
             }
 
             try {
-                var rawResponse = ""
-                aiService.streamJarvisReply(
+                var actionEvent: BrainOutputEvent.ActionCompleted? = null
+                var replyEvent: BrainOutputEvent.CompletedReply? = null
+
+                effectiveBrain.processTurn(
+                    rawInput = text,
                     history = historySnapshot,
-                    userMessage = text,
                     preferredLanguage = currentSettings.language,
                     ownerName = currentSettings.ownerName,
-                    memories = recentMemories,
-                    liveContext = buildSituationalContext()
-                ).collect { partial ->
-                    rawResponse = partial
-                    val cleanPartial = stripPartialDirectives(partial)
-                    transientState.update {
-                        it.copy(isThinking = true, streamingText = cleanPartial)
+                    weatherState = transientState.value.weatherState,
+                    skipSecurityCheck = skipSecurityCheck
+                ).collect { event ->
+                    when (event) {
+                        is BrainOutputEvent.RequireSecurityConfirmation -> {
+                            pendingSecurityFromVoice = fromVoice
+                            transientState.update {
+                                it.copy(
+                                    isThinking = false,
+                                    streamingText = "",
+                                    pendingSecurityConfirmation = event.confirmation
+                                )
+                            }
+                        }
+                        is BrainOutputEvent.ActionCompleted -> {
+                            actionEvent = event
+                        }
+                        is BrainOutputEvent.StreamingPartial -> {
+                            transientState.update {
+                                it.copy(
+                                    isThinking = true,
+                                    streamingText = event.partialText,
+                                    orbFocusExpanded = false
+                                )
+                            }
+                        }
+                        is BrainOutputEvent.CompletedReply -> {
+                            replyEvent = event
+                        }
                     }
                 }
 
-                val cleanResponse = processDirectivesAndStrip(
-                    raw = rawResponse,
-                    skipReminderSave = localReminderScheduled
-                )
-
-                if (cleanResponse.isNotBlank()) {
-                    val savedId = chatRepository.addAssistantMessage(sessionId, cleanResponse)
+                val completedAction = actionEvent
+                if (completedAction != null) {
+                    val savedId = chatRepository.addAssistantMessage(sessionId, completedAction.result.feedbackMessage)
                     transientState.update {
                         it.copy(
                             isThinking = false,
                             streamingText = "",
+                            actionStatusMessage = completedAction.result.feedbackMessage,
+                            errorMessage = if (completedAction.result.success) null else completedAction.result.feedbackMessage,
+                            lastFailedPrompt = null,
+                            orbFocusExpanded = false
+                        )
+                    }
+                    speakAndMaybeContinueVoice(
+                        text = completedAction.result.feedbackMessage,
+                        messageId = savedId,
+                        settings = currentSettings,
+                        fromVoice = fromVoice,
+                        shouldContinueListening = completedAction.shouldContinueListening
+                    )
+                    return@launch
+                }
+
+                val completedReply = replyEvent
+                if (completedReply != null && completedReply.text.isNotBlank()) {
+                    val savedId = chatRepository.addAssistantMessage(sessionId, completedReply.text)
+                    transientState.update {
+                        it.copy(
+                            isThinking = false,
+                            streamingText = "",
+                            actionStatusMessage = completedReply.statusMessage ?: it.actionStatusMessage,
                             errorMessage = null,
                             lastFailedPrompt = null
                         )
                     }
-                    if (currentSettings.autoSpeak) {
-                        ttsManager.speak(
-                            text = cleanResponse,
-                            messageId = savedId,
-                            preferredLanguage = currentSettings.language,
-                            femalePreferred = currentSettings.femaleVoicePreferred,
-                            speechRate = currentSettings.speechRate,
-                            speechPitch = currentSettings.speechPitch,
-                            humanAiVoice = currentSettings.humanAiVoiceEnabled,
-                            voicePersona = currentSettings.voicePersona
-                        )
-                    }
+                    speakAndMaybeContinueVoice(
+                        text = completedReply.text,
+                        messageId = savedId,
+                        settings = currentSettings,
+                        fromVoice = fromVoice,
+                        shouldContinueListening = completedReply.shouldContinueListening
+                    )
                 } else {
+                    voiceSessionManager?.endConversationSession(keepWakeArmed = false)
                     transientState.update {
                         it.copy(
                             isThinking = false,
@@ -520,10 +515,12 @@ class RadhaViewModel(
                     }
                 }
             } catch (e: CancellationException) {
+                voiceSessionManager?.endConversationSession(keepWakeArmed = false)
                 transientState.update { it.copy(isThinking = false, streamingText = "") }
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error generating AI reply", e)
+                voiceSessionManager?.endConversationSession(keepWakeArmed = false)
                 transientState.update {
                     it.copy(
                         isThinking = false,
@@ -536,11 +533,69 @@ class RadhaViewModel(
         }
     }
 
+    private suspend fun speakAndMaybeContinueVoice(
+        text: String,
+        messageId: Long,
+        settings: UserSettings,
+        fromVoice: Boolean,
+        shouldContinueListening: Boolean
+    ) {
+        if (!settings.autoSpeak) {
+            voiceSessionManager?.endConversationSession(keepWakeArmed = false)
+            return
+        }
+        if (!fromVoice) {
+            ttsManager.speak(
+                text = text,
+                messageId = messageId,
+                preferredLanguage = settings.language,
+                femalePreferred = settings.femaleVoicePreferred,
+                speechRate = settings.speechRate,
+                speechPitch = settings.speechPitch,
+                humanAiVoice = settings.humanAiVoiceEnabled,
+                voicePersona = settings.voicePersona
+            )
+            return
+        }
+
+        ttsManager.speakAndAwait(
+            text = text,
+            messageId = messageId,
+            preferredLanguage = settings.language,
+            femalePreferred = settings.femaleVoicePreferred,
+            speechRate = settings.speechRate,
+            speechPitch = settings.speechPitch,
+            humanAiVoice = settings.humanAiVoiceEnabled,
+            voicePersona = settings.voicePersona
+        )
+
+        val foregroundActive = isAppForegroundFlow?.value != false
+        if (shouldContinueListening && voiceTurnInitiatedSession && foregroundActive) {
+            delay(VoiceSessionManager.DEFAULT_TTS_ECHO_COOLDOWN_MS)
+            if (voiceTurnInitiatedSession &&
+                !transientState.value.isThinking &&
+                !ttsManager.state.value.isSpeaking &&
+                (isAppForegroundFlow?.value != false)
+            ) {
+                voiceSessionManager?.enterRecording(
+                    owner = "FOREGROUND_VOICE",
+                    armContinuousFollowUp = true,
+                    isFollowUpTurn = true
+                )
+                voiceInputManager.startListening(settings.language)
+                return
+            }
+        }
+        voiceTurnInitiatedSession = false
+        voiceSessionManager?.endConversationSession(keepWakeArmed = false)
+    }
+
     fun analyzePhotoWithPrompt(
         bitmap: Bitmap,
         prompt: String = "Describe what is in this photo clearly and helpfully."
     ) {
         if (transientState.value.isThinking) return
+        voiceTurnInitiatedSession = false
         ttsManager.stop()
         voiceInputManager.clearError()
 
@@ -551,6 +606,7 @@ class RadhaViewModel(
             }
             val currentSettings = settingsFlow.value
             chatRepository.addUserMessage(sessionId, "[Photo] $prompt")
+            voiceSessionManager?.enterProcessing()
             transientState.update {
                 it.copy(
                     isThinking = true,
@@ -571,16 +627,21 @@ class RadhaViewModel(
                 ).collect { partial ->
                     rawResponse = partial
                     transientState.update {
-                        it.copy(isThinking = true, streamingText = stripPartialDirectives(partial))
+                        it.copy(
+                            isThinking = true,
+                            streamingText = effectiveBrain.stripStreamingDirectives(partial)
+                        )
                     }
                 }
-                val clean = processDirectivesAndStrip(rawResponse)
+                val toolSummary = effectiveBrain.executeToolDirectives(rawResponse)
+                val clean = toolSummary.cleanedResponse
                 if (clean.isNotBlank()) {
                     val savedId = chatRepository.addAssistantMessage(sessionId, clean)
                     transientState.update {
                         it.copy(
                             isThinking = false,
                             streamingText = "",
+                            actionStatusMessage = toolSummary.statusMessage ?: it.actionStatusMessage,
                             errorMessage = null,
                             lastFailedPrompt = null
                         )
@@ -598,6 +659,7 @@ class RadhaViewModel(
                         )
                     }
                 } else {
+                    voiceSessionManager?.endConversationSession(keepWakeArmed = false)
                     transientState.update {
                         it.copy(
                             isThinking = false,
@@ -607,10 +669,12 @@ class RadhaViewModel(
                     }
                 }
             } catch (e: CancellationException) {
+                voiceSessionManager?.endConversationSession(keepWakeArmed = false)
                 transientState.update { it.copy(isThinking = false, streamingText = "") }
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Photo analysis failed", e)
+                voiceSessionManager?.endConversationSession(keepWakeArmed = false)
                 transientState.update {
                     it.copy(
                         isThinking = false,
@@ -634,7 +698,7 @@ class RadhaViewModel(
             val sessionId = activeSessionIdFlow.value ?: return@launch
             val historyWithoutLastUser = messagesFlow.value.dropLast(1)
             val currentSettings = settingsFlow.value
-            val recentMemories = memoryRepository?.getRecentMemories(15).orEmpty()
+            voiceSessionManager?.enterProcessing()
 
             transientState.update {
                 it.copy(
@@ -646,35 +710,48 @@ class RadhaViewModel(
             }
 
             try {
-                var rawResponse = ""
-                aiService.streamJarvisReply(
+                var actionEvent: BrainOutputEvent.ActionCompleted? = null
+                var replyEvent: BrainOutputEvent.CompletedReply? = null
+
+                effectiveBrain.processTurn(
+                    rawInput = prompt,
                     history = historyWithoutLastUser,
-                    userMessage = prompt,
                     preferredLanguage = currentSettings.language,
                     ownerName = currentSettings.ownerName,
-                    memories = recentMemories,
-                    liveContext = buildSituationalContext()
-                ).collect { partial ->
-                    rawResponse = partial
-                    transientState.update {
-                        it.copy(isThinking = true, streamingText = stripPartialDirectives(partial))
+                    weatherState = transientState.value.weatherState,
+                    skipSecurityCheck = true
+                ).collect { event ->
+                    when (event) {
+                        is BrainOutputEvent.RequireSecurityConfirmation -> Unit
+                        is BrainOutputEvent.ActionCompleted -> {
+                            actionEvent = event
+                        }
+                        is BrainOutputEvent.StreamingPartial -> {
+                            transientState.update {
+                                it.copy(isThinking = true, streamingText = event.partialText)
+                            }
+                        }
+                        is BrainOutputEvent.CompletedReply -> {
+                            replyEvent = event
+                        }
                     }
                 }
 
-                val cleanResponse = processDirectivesAndStrip(rawResponse)
-                if (cleanResponse.isNotBlank()) {
-                    val savedId = chatRepository.addAssistantMessage(sessionId, cleanResponse)
+                val completedAction = actionEvent
+                if (completedAction != null) {
+                    val savedId = chatRepository.addAssistantMessage(sessionId, completedAction.result.feedbackMessage)
                     transientState.update {
                         it.copy(
                             isThinking = false,
                             streamingText = "",
-                            errorMessage = null,
+                            actionStatusMessage = completedAction.result.feedbackMessage,
+                            errorMessage = if (completedAction.result.success) null else completedAction.result.feedbackMessage,
                             lastFailedPrompt = null
                         )
                     }
                     if (currentSettings.autoSpeak) {
                         ttsManager.speak(
-                            text = cleanResponse,
+                            text = completedAction.result.feedbackMessage,
                             messageId = savedId,
                             preferredLanguage = currentSettings.language,
                             femalePreferred = currentSettings.femaleVoicePreferred,
@@ -684,12 +761,51 @@ class RadhaViewModel(
                             voicePersona = currentSettings.voicePersona
                         )
                     }
+                    return@launch
+                }
+
+                val completedReply = replyEvent
+                if (completedReply != null && completedReply.text.isNotBlank()) {
+                    val savedId = chatRepository.addAssistantMessage(sessionId, completedReply.text)
+                    transientState.update {
+                        it.copy(
+                            isThinking = false,
+                            streamingText = "",
+                            actionStatusMessage = completedReply.statusMessage ?: it.actionStatusMessage,
+                            errorMessage = null,
+                            lastFailedPrompt = null
+                        )
+                    }
+                    if (currentSettings.autoSpeak) {
+                        ttsManager.speak(
+                            text = completedReply.text,
+                            messageId = savedId,
+                            preferredLanguage = currentSettings.language,
+                            femalePreferred = currentSettings.femaleVoicePreferred,
+                            speechRate = currentSettings.speechRate,
+                            speechPitch = currentSettings.speechPitch,
+                            humanAiVoice = currentSettings.humanAiVoiceEnabled,
+                            voicePersona = currentSettings.voicePersona
+                        )
+                    }
+                } else {
+                    voiceSessionManager?.endConversationSession(keepWakeArmed = false)
+                    transientState.update {
+                        it.copy(
+                            isThinking = false,
+                            streamingText = "",
+                            errorMessage = "RADHA returned an empty response. Please try again.",
+                            lastFailedPrompt = prompt
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
+                voiceSessionManager?.endConversationSession(keepWakeArmed = false)
                 transientState.update { it.copy(isThinking = false, streamingText = "") }
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Retry failed", e)
+                voiceSessionManager?.endConversationSession(keepWakeArmed = false)
                 transientState.update {
                     it.copy(
                         isThinking = false,
@@ -702,105 +818,9 @@ class RadhaViewModel(
         }
     }
 
-    private fun buildSituationalContext(): String {
-        val now = java.text.SimpleDateFormat(
-            "EEEE, dd MMM yyyy, hh:mm a",
-            java.util.Locale.ENGLISH
-        ).format(java.util.Date())
-        val weatherPart = when (val w = transientState.value.weatherState) {
-            is WeatherUiState.Ready ->
-                ", Weather in ${w.info.locationLabel}: ${w.info.temperatureCelsius.roundToInt()}°C ${w.info.conditionLabel}"
-            else -> ""
-        }
-        return "Current time: $now$weatherPart"
-    }
-
-    private fun extractExplicitMemory(text: String): Pair<MemoryCategory, String>? {
-        val enMatch = Regex("(?i)^\\s*(?:please\\s+)?remember\\s+(?:that\\s+)?(.+)").matchEntire(text)
-        val hiMatch = Regex("^\\s*(?:कृपया\\s+)?याद\\s+रख(?:ो|ना|िए)\\s*(?:कि\\s+)?(.+)").matchEntire(text)
-        val rawFact = enMatch?.groupValues?.getOrNull(1) ?: hiMatch?.groupValues?.getOrNull(1) ?: return null
-        val fact = rawFact.trim()
-        if (fact.length < 3) return null
-        val category = when {
-            fact.contains("like", true) || fact.contains("prefer", true) || fact.contains("पसंद") ->
-                MemoryCategory.PREFERENCE
-            fact.contains("phone", true) || fact.contains("number", true) || fact.contains("नंबर") ->
-                MemoryCategory.CONTACT
-            fact.contains("meeting", true) || fact.contains("todo", true) || fact.contains("remind", true) ->
-                MemoryCategory.TASK
-            else -> MemoryCategory.PERSONAL
-        }
-        return category to fact
-    }
-
-    private fun stripPartialDirectives(raw: String): String {
-        return raw
-            .replace(SAVE_MEMORY_REGEX, "")
-            .replace(SAVE_REMINDER_REGEX, "")
-            .replace(APP_ACTION_REGEX, "")
-            .replace(PARTIAL_DIRECTIVE_REGEX, "")
-            .trimEnd()
-    }
-
-    private suspend fun processDirectivesAndStrip(
-        raw: String,
-        skipReminderSave: Boolean = false
-    ): String {
-        var result = raw
-        var statusNote: String? = null
-
-        SAVE_REMINDER_REGEX.findAll(raw).forEach { match ->
-            val timeSpec = match.groupValues[1].trim()
-            val reminderText = match.groupValues[2].trim()
-            if (!skipReminderSave && reminderText.isNotBlank()) {
-                val triggerAt = ReminderTimeParser.parseDirectiveTime(timeSpec)
-                val savedId = memoryRepository?.addMemory(
-                    content = reminderText,
-                    category = MemoryCategory.TASK,
-                    remindAtMillis = triggerAt
-                )
-                if (savedId != null && triggerAt != null) {
-                    reminderScheduler?.scheduleReminder(savedId, reminderText, triggerAt)
-                    statusNote = "Reminder set (${ReminderScheduler.formatScheduleTime(triggerAt)}): $reminderText"
-                } else if (savedId != null) {
-                    statusNote = "Memory saved: $reminderText"
-                }
-            }
-        }
-        result = result.replace(SAVE_REMINDER_REGEX, "")
-
-        SAVE_MEMORY_REGEX.findAll(raw).forEach { match ->
-            val catName = match.groupValues[1].trim().uppercase()
-            val fact = match.groupValues[2].trim()
-            val category = MemoryCategory.entries.firstOrNull { it.name == catName }
-                ?: MemoryCategory.PERSONAL
-            if (fact.isNotBlank()) {
-                memoryRepository?.addMemory(fact, category)
-                if (statusNote == null) {
-                    statusNote = "Memory saved: $fact"
-                }
-            }
-        }
-        result = result.replace(SAVE_MEMORY_REGEX, "")
-
-        APP_ACTION_REGEX.findAll(raw).forEach { match ->
-            val actionType = match.groupValues[1].trim()
-            val target = match.groupValues[2].trim()
-            val appResult = appController?.executeActionTag(actionType, target)
-            if (appResult != null) {
-                statusNote = appResult.feedbackMessage
-            }
-        }
-        result = result.replace(APP_ACTION_REGEX, "").trim()
-
-        if (statusNote != null) {
-            transientState.update { it.copy(actionStatusMessage = statusNote) }
-        }
-        return result
-    }
-
     fun startListening() {
         startListeningJob?.cancel()
+        voiceTurnInitiatedSession = true
         val wakeState = wakeWordManager?.state?.value
         val needMicHandoff = wakeState != null &&
             (wakeState.isListeningForWakeWord || (settingsFlow.value.wakeWordEnabled && !wakeState.isPaused))
@@ -810,15 +830,19 @@ class RadhaViewModel(
         if (needMicHandoff) {
             startListeningJob = viewModelScope.launch {
                 delay(220L)
+                voiceSessionManager?.enterRecording(owner = "FOREGROUND_VOICE", armContinuousFollowUp = true)
                 voiceInputManager.startListening(settingsFlow.value.language)
             }
         } else {
+            voiceSessionManager?.enterRecording(owner = "FOREGROUND_VOICE", armContinuousFollowUp = true)
             voiceInputManager.startListening(settingsFlow.value.language)
         }
     }
 
     fun stopListening() {
         startListeningJob?.cancel()
+        voiceTurnInitiatedSession = false
+        voiceSessionManager?.endConversationSession(keepWakeArmed = false)
         voiceInputManager.stopListening()
     }
 
@@ -851,11 +875,16 @@ class RadhaViewModel(
     }
 
     fun stopSpeaking() {
+        voiceTurnInitiatedSession = false
+        voiceSessionManager?.endConversationSession(keepWakeArmed = false)
         ttsManager.stop()
     }
 
     fun clearCurrentChat() {
         generationJob?.cancel()
+        voiceTurnInitiatedSession = false
+        voiceSessionManager?.endConversationSession(keepWakeArmed = false)
+        effectiveBrain.contextManager.clearShortTermState()
         ttsManager.stop()
         voiceInputManager.stopListening()
         viewModelScope.launch {
@@ -869,6 +898,9 @@ class RadhaViewModel(
 
     fun startNewChat() {
         generationJob?.cancel()
+        voiceTurnInitiatedSession = false
+        voiceSessionManager?.endConversationSession(keepWakeArmed = false)
+        effectiveBrain.contextManager.clearShortTermState()
         ttsManager.stop()
         voiceInputManager.stopListening()
         viewModelScope.launch {
@@ -882,6 +914,9 @@ class RadhaViewModel(
 
     fun selectSession(sessionId: Long) {
         generationJob?.cancel()
+        voiceTurnInitiatedSession = false
+        voiceSessionManager?.endConversationSession(keepWakeArmed = false)
+        effectiveBrain.contextManager.clearShortTermState()
         ttsManager.stop()
         voiceInputManager.stopListening()
         activeSessionIdFlow.value = sessionId
@@ -900,6 +935,9 @@ class RadhaViewModel(
 
     fun deleteAllHistory() {
         generationJob?.cancel()
+        voiceTurnInitiatedSession = false
+        voiceSessionManager?.endConversationSession(keepWakeArmed = false)
+        effectiveBrain.contextManager.clearShortTermState()
         ttsManager.stop()
         voiceInputManager.stopListening()
         viewModelScope.launch {
@@ -1096,11 +1134,16 @@ class RadhaViewModel(
 
     fun confirmPendingSecurityAction() {
         val pending = transientState.value.pendingSecurityConfirmation ?: return
+        val wasFromVoice = pendingSecurityFromVoice
+        pendingSecurityFromVoice = false
         transientState.update { it.copy(pendingSecurityConfirmation = null) }
-        sendMessage(pending.originalPrompt, skipSecurityCheck = true)
+        sendMessageInternal(pending.originalPrompt, skipSecurityCheck = true, fromVoice = wasFromVoice)
     }
 
     fun cancelPendingSecurityAction() {
+        pendingSecurityFromVoice = false
+        voiceTurnInitiatedSession = false
+        voiceSessionManager?.endConversationSession(keepWakeArmed = false)
         transientState.update {
             it.copy(
                 pendingSecurityConfirmation = null,
@@ -1216,17 +1259,13 @@ class RadhaViewModel(
 
     fun deleteMemory(id: Long) {
         viewModelScope.launch {
-            reminderScheduler?.cancelReminder(id)
-            memoryRepository?.deleteMemory(id)
+            effectiveBrain.memoryEngine.deleteMemory(id)
         }
     }
 
     fun clearAllMemories() {
         viewModelScope.launch {
-            memoryRepository?.getScheduledReminders().orEmpty().forEach {
-                reminderScheduler?.cancelReminder(it.id)
-            }
-            memoryRepository?.clearAllMemories()
+            effectiveBrain.memoryEngine.clearAllMemories()
         }
     }
 
@@ -1272,7 +1311,9 @@ class RadhaViewModelFactory(
     private val isAppForegroundFlow: StateFlow<Boolean>? = null,
     private val screenAutomationCoordinator: ScreenAutomationCoordinator? = null,
     private val weatherService: LiveWeatherService = OpenMeteoWeatherService(),
-    private val reminderScheduler: ReminderScheduler? = null
+    private val reminderScheduler: ReminderScheduler? = null,
+    private val radhaBrain: RadhaBrain? = null,
+    private val voiceSessionManager: VoiceSessionManager? = null
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1292,7 +1333,9 @@ class RadhaViewModelFactory(
                 isAppForegroundFlow = isAppForegroundFlow,
                 screenAutomationCoordinator = screenAutomationCoordinator,
                 weatherService = weatherService,
-                reminderScheduler = reminderScheduler
+                reminderScheduler = reminderScheduler,
+                radhaBrain = radhaBrain,
+                voiceSessionManager = voiceSessionManager
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
