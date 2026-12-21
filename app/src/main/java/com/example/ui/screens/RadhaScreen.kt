@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -501,26 +500,15 @@ fun RadhaScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 680.dp)
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
                     .imePadding()
-                    .padding(horizontal = 3.dp, vertical = 2.dp)
-                    .border(
-                        width = 1.2.dp,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                ElectricCyan.copy(alpha = 0.55f),
-                                ElectricBlue.copy(alpha = 0.35f),
-                                MagentaGlow.copy(alpha = 0.50f)
-                            )
-                        ),
-                        shape = RoundedCornerShape(22.dp)
-                    )
-                    .clip(RoundedCornerShape(22.dp))
             ) {
-                val heroStageHeight = (maxHeight * 0.44f).coerceIn(265.dp, 390.dp)
+                val heroStageHeight = (maxHeight * 0.42f).coerceIn(210.dp, 460.dp)
 
-                Column(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                ) {
                     if (activeTab == RadhaNavTab.HOME) {
                         RadhaNeonHomeHeader(
                             onMenuClick = { showHubMenuSheet = true },

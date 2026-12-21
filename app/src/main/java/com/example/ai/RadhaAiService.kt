@@ -325,9 +325,9 @@ class FirebaseRadhaAiService : RadhaAiService {
                 rootMsg.contains("AppCheck", ignoreCase = true)
             ) {
                 val appCheckMsg = if (preferredLanguage == AssistantLanguage.ENGLISH) {
-                    "Firebase App Check verification failed (${rootMsg}). Use the Release APK (reCAPTCHA App Check) on a physical phone."
+                    "Firebase App Check verification failed (${rootMsg}). Check internet and Google Play Services, or install the latest Release APK (RADHA-AI.apk)."
                 } else {
-                    "Firebase App Check टोकन अमान्य है (${rootMsg})। फोन पर चलाने के लिए Release APK इंस्टॉल करें (Debug APK में फोन का टोकन रजिस्टर नहीं होता)।"
+                    "Firebase App Check सत्यापन विफल हुआ (${rootMsg})। कृपया इंटरनेट व Google Play Services जांचें और नवीनतम Release APK (RADHA-AI.apk) इंस्टॉल करें।"
                 }
                 throw IllegalStateException(appCheckMsg, root)
             }
