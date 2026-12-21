@@ -53,19 +53,6 @@ data class PersonalMemoryEntity(
     val remindAtMillis: Long? = null
 )
 
-@Entity(tableName = "call_summaries")
-data class CallSummaryEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val sessionId: Long?,
-    val callerLabel: String,
-    val outcome: String,
-    val purpose: String,
-    val summaryText: String,
-    val followUpAction: String,
-    val durationSeconds: Int,
-    val timestamp: Long = System.currentTimeMillis()
-)
-
 data class SessionWithPreviewRow(
     val id: Long,
     val title: String,
@@ -152,35 +139,18 @@ interface MemoryDao {
     suspend fun deleteAllMemories()
 }
 
-@Dao
-interface CallSummaryDao {
-    @Query("SELECT * FROM call_summaries ORDER BY timestamp DESC, id DESC")
-    fun observeCallSummaries(): Flow<List<CallSummaryEntity>>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertSummary(summary: CallSummaryEntity): Long
-
-    @Query("DELETE FROM call_summaries WHERE id = :id")
-    suspend fun deleteSummary(id: Long)
-
-    @Query("DELETE FROM call_summaries")
-    suspend fun deleteAllSummaries()
-}
-
 @Database(
     entities = [
         ChatSessionEntity::class,
         ChatMessageEntity::class,
-        PersonalMemoryEntity::class,
-        CallSummaryEntity::class
+        PersonalMemoryEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class RadhaDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     abstract fun memoryDao(): MemoryDao
-    abstract fun callSummaryDao(): CallSummaryDao
 
     companion object {
         @Volatile
@@ -222,6 +192,12 @@ abstract class RadhaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `call_summaries`")
+            }
+        }
+
         fun getInstance(context: Context): RadhaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -229,7 +205,7 @@ abstract class RadhaDatabase : RoomDatabase() {
                     RadhaDatabase::class.java,
                     "radha_ai_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

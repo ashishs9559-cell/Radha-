@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import android.os.Build
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -156,11 +157,15 @@ class WakeWordManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    private val recorderLock = Any()
     private var recognizer: SpeechRecognizer? = null
     private var vadJob: Job? = null
 
     @Volatile
     private var activeAudioRecord: AudioRecord? = null
+
+    @Volatile
+    private var isRecorderReleased = true
 
     @Volatile
     private var shouldRun = false
@@ -365,16 +370,43 @@ class WakeWordManager(
         _state.update { it.copy(isPaused = true, isListeningForWakeWord = false) }
     }
 
+    /**
+     * Pauses wake-word listening and waits cleanly until [AudioRecord] and [SpeechRecognizer]
+     * are actually stopped and released so foreground voice input never contends for the mic.
+     */
+    suspend fun pauseAndAwaitRelease(timeoutMs: Long = 600L) {
+        val jobToJoin = vadJob
+        pauseTemporarily()
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val vadDone = jobToJoin == null || !jobToJoin.isActive
+            if (vadDone && isRecorderReleased && activeAudioRecord == null) {
+                break
+            }
+            delay(25L)
+        }
+        // Small hardware settle cushion for AudioFlinger handoff
+        delay(60L)
+    }
+
     fun resumeIfArmed(language: AssistantLanguage = activeLanguage) {
         activeLanguage = language
         if (!shouldRun || !hasMicPermission()) return
+        if (voiceSessionManager?.shouldWakeWordPause() == true) {
+            return
+        }
         if (!isPausedExternally && (vadJob?.isActive == true || isVerifyingSpeech)) {
             return
         }
         isPausedExternally = false
         triggerLock = false
-        _state.update { it.copy(isPaused = false) }
-        resumeVadAfterDelay(280L)
+        _state.update { it.copy(isPaused = false, errorMessage = null) }
+        val cooldownExtra = if (voiceSessionManager?.isWithinTtsEchoCooldown() == true) 520L else 320L
+        resumeVadAfterDelay(cooldownExtra)
+    }
+
+    fun clearError() {
+        _state.update { it.copy(errorMessage = null) }
     }
 
     fun stop() {
@@ -400,6 +432,11 @@ class WakeWordManager(
         vadJob?.cancel()
         vadJob = scope.launch {
             delay(delayMs)
+            while (scope.isActive && shouldRun && !isPausedExternally && !triggerLock &&
+                voiceSessionManager?.shouldWakeWordPause() == true
+            ) {
+                delay(150L)
+            }
             if (shouldRun && !isPausedExternally && !triggerLock && !isVerifyingSpeech) {
                 runVadMonitor()
             }
@@ -469,7 +506,14 @@ class WakeWordManager(
                 return
             }
 
-            activeAudioRecord = recorder
+            synchronized(recorderLock) {
+                if (!shouldRun || isPausedExternally || triggerLock) {
+                    stopRecorderSafely(recorder)
+                    return
+                }
+                activeAudioRecord = recorder
+                isRecorderReleased = false
+            }
             recorder.startRecording()
             voiceSessionManager?.enterWakeWordListening()
             _state.update { it.copy(isListeningForWakeWord = true, isPaused = false) }
@@ -482,7 +526,7 @@ class WakeWordManager(
 
             while (scope.isActive && shouldRun && !isPausedExternally && !triggerLock) {
                 if (voiceSessionManager?.shouldWakeWordPause() == true) {
-                    delay(80L)
+                    delay(90L)
                     continue
                 }
                 val read = recorder.read(frame, 0, frame.size)
@@ -529,21 +573,27 @@ class WakeWordManager(
             }
 
             stopRecorderSafely(recorder)
-            if (activeAudioRecord === recorder) {
-                activeAudioRecord = null
+            synchronized(recorderLock) {
+                if (activeAudioRecord === recorder) {
+                    activeAudioRecord = null
+                }
+                isRecorderReleased = activeAudioRecord == null
             }
 
             if (speechDetected && shouldRun && !isPausedExternally && !triggerLock) {
                 isVerifyingSpeech = true
                 // Wait briefly so AudioFlinger cleanly releases AudioRecord before SpeechRecognizer opens
                 mainHandler.removeCallbacks(speechCheckRunnable)
-                mainHandler.postDelayed(speechCheckRunnable, 110L)
+                mainHandler.postDelayed(speechCheckRunnable, 130L)
             }
         } catch (e: Exception) {
             Log.w(TAG, "VAD monitor interrupted: ${e.message}")
             stopRecorderSafely(recorder)
-            if (activeAudioRecord === recorder) {
-                activeAudioRecord = null
+            synchronized(recorderLock) {
+                if (activeAudioRecord === recorder) {
+                    activeAudioRecord = null
+                }
+                isRecorderReleased = activeAudioRecord == null
             }
             if (shouldRun && !isPausedExternally && !triggerLock) {
                 delay(1_800L)
@@ -565,7 +615,7 @@ class WakeWordManager(
             recognizer = freshRecognizer
 
             val langTag = when (activeLanguage) {
-                AssistantLanguage.AUTO -> Locale.Builder().setLanguage("en").setRegion("IN").build().toLanguageTag()
+                AssistantLanguage.AUTO -> Locale.Builder().setLanguage("hi").setRegion("IN").build().toLanguageTag()
                 AssistantLanguage.HINDI -> "hi-IN"
                 AssistantLanguage.ENGLISH -> "en-IN"
             }
@@ -576,9 +626,17 @@ class WakeWordManager(
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1_100L)
+                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && activeLanguage == AssistantLanguage.AUTO) {
+                    putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                    putStringArrayListExtra(
+                        RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                        arrayListOf("hi-IN", "en-IN")
+                    )
+                }
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_050L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1_200L)
             }
             freshRecognizer.startListening(intent)
         } catch (e: Exception) {
@@ -593,9 +651,15 @@ class WakeWordManager(
     private fun releaseVadAndRecognizer() {
         vadJob?.cancel()
         vadJob = null
-        val rec = activeAudioRecord
-        activeAudioRecord = null
+        val rec: AudioRecord?
+        synchronized(recorderLock) {
+            rec = activeAudioRecord
+            activeAudioRecord = null
+        }
         stopRecorderSafely(rec)
+        synchronized(recorderLock) {
+            isRecorderReleased = activeAudioRecord == null
+        }
         destroyRecognizerOnMain()
     }
 

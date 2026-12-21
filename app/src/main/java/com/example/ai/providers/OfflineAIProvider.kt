@@ -39,6 +39,15 @@ class OfflineAIProvider(
                 !lower.contains("kitn") && !lower.contains("hai") && !lower.contains("bat") &&
                 !lower.contains("kaise") && !lower.contains("yaad"))
 
+        // 0. Quick math solver works 100% offline
+        com.example.ai.brain.LocalInstantBrain.solveQuickMath(text)?.let { (expr, value) ->
+            return if (preferEnglish) {
+                "$expr equals $value, $owner."
+            } else {
+                "$expr का जवाब $value है, $owner।"
+            }
+        }
+
         // 1. Time / Date queries
         if (lower.contains("time") || lower.contains("samay") || lower.contains("baje") ||
             text.contains("समय") || text.contains("टाइम") || text.contains("बजे")
@@ -58,6 +67,20 @@ class OfflineAIProvider(
                 "Today is $nowDate, $owner."
             } else {
                 "$owner, आज $nowDate है।"
+            }
+        }
+
+        // 1.5 Cached weather from liveContext
+        if (lower.contains("weather") || lower.contains("mausam") || lower.contains("temperature") ||
+            text.contains("मौसम") || text.contains("तापमान")
+        ) {
+            val weatherSnippet = Regex("Weather in [^,]+").find(request.liveContext)?.value
+            if (weatherSnippet != null) {
+                return if (preferEnglish) {
+                    "Last known update: $weatherSnippet, $owner."
+                } else {
+                    "$owner, आखिरी मौसम अपडेट: $weatherSnippet।"
+                }
             }
         }
 
@@ -107,17 +130,17 @@ class OfflineAIProvider(
             text.contains("नमस्ते") || text.contains("कैसी हो") || lower.contains("how are you")
         ) {
             return if (preferEnglish) {
-                "Hi $owner! I'm right here with you. Online AI is offline right now, so I can still run your apps, timers, alarms, reminders, and local memories."
+                "Hi $owner! I'm right here with you. Online AI is offline right now, so I can still run your apps, timers, alarms, reminders, quick math, and local memories."
             } else {
-                "नमस्ते $owner! मैं यहीं हूँ। अभी इंटरनेट उपलब्ध नहीं है, लेकिन मैं आपके ऐप्स, अलार्म, टाइमर, मेमोरी और रिमाइंडर ऑफ़लाइन भी संभाल सकती हूँ!"
+                "नमस्ते $owner! मैं यहीं हूँ। अभी इंटरनेट उपलब्ध नहीं है, लेकिन मैं आपके ऐप्स, अलार्म, टाइमर, गणित, मेमोरी और रिमाइंडर ऑफ़लाइन भी संभाल सकती हूँ!"
             }
         }
 
         // 5. Honest offline fallback for open-ended reasoning
         return if (preferEnglish) {
-            "I'm in offline mode right now, $owner, so deep cloud answers aren't available. You can still ask me to open apps, set alarms or timers, check time or battery, and save memories or reminders locally."
+            "I'm in offline mode right now, $owner, so deep cloud answers aren't available. You can still ask me to open apps, solve quick math, set alarms or timers, check time or battery, and save memories or reminders locally."
         } else {
-            "$owner, अभी इंटरनेट उपलब्ध नहीं है इसलिए मैं ऑफ़लाइन मोड में हूँ। आप मुझसे ऐप्स खोलने, अलार्म या टाइमर लगाने, समय या बैटरी पूछने, और मेमोरी या रिमाइंडर सेव करने के लिए कह सकते हैं।"
+            "$owner, अभी इंटरनेट उपलब्ध नहीं है इसलिए मैं ऑफ़लाइन मोड में हूँ। आप मुझसे ऐप्स खोलने, हिसाब लगाने, अलार्म या टाइमर लगाने, समय या बैटरी पूछने, और मेमोरी या रिमाइंडर सेव करने के लिए कह सकते हैं।"
         }
     }
 

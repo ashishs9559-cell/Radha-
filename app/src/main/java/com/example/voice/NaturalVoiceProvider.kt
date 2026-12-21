@@ -78,7 +78,7 @@ class GeminiNaturalVoiceProvider(
         private const val TAG = "GeminiNaturalVoice"
         private const val GEMINI_TTS_MODEL = "gemini-3.1-flash-tts-preview"
         private const val GEMINI_SAMPLE_RATE_HZ = 24_000
-        private const val FIRST_CHUNK_TIMEOUT_MS = 4_800L
+        private const val FIRST_CHUNK_TIMEOUT_MS = 4_500L
         private val DEVANAGARI_REGEX = Regex("[\\u0900-\\u097F]")
     }
 
@@ -168,7 +168,7 @@ class GeminiNaturalVoiceProvider(
                 }
 
                 if (receivedAudio) {
-                    delay(180L)
+                    delay(120L)
                 }
             } catch (e: CancellationException) {
                 if (!firstChunkSignal.isCompleted) {
@@ -221,9 +221,9 @@ class GeminiNaturalVoiceProvider(
         isHindiOrHinglish: Boolean
     ): String {
         val languageNote = if (isHindiOrHinglish) {
-            "Use fluent everyday Indian Hindi/Hinglish pronunciation with soft, warm feminine emotion."
+            "Speak at a balanced medium conversational pace (neither slow nor dragged out), using fluent everyday Indian Hindi/Hinglish pronunciation with soft, warm feminine emotion."
         } else {
-            "Speak swiftly with soft feminine sweetness and genuine human warmth."
+            "Speak at a balanced medium conversational pace (neither slow nor rushed) with soft feminine sweetness and genuine human warmth."
         }
         return "${persona.stylePrompt}. $languageNote Reply:\n$cleanedText"
     }

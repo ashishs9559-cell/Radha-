@@ -56,27 +56,6 @@ class ChatRepository(private val chatDao: ChatDao) {
         return sessionId
     }
 
-    suspend fun createCallSession(callerLabel: String, greeting: String): Long {
-        val now = System.currentTimeMillis()
-        val safeCaller = callerLabel.trim().ifBlank { "Incoming Call" }
-        val sessionId = chatDao.insertSession(
-            ChatSessionEntity(
-                title = "Call • $safeCaller".take(42),
-                createdAt = now,
-                updatedAt = now
-            )
-        )
-        chatDao.insertMessage(
-            ChatMessageEntity(
-                sessionId = sessionId,
-                isUser = false,
-                text = greeting,
-                timestamp = now
-            )
-        )
-        return sessionId
-    }
-
     suspend fun addUserMessage(sessionId: Long, text: String): Long {
         val now = System.currentTimeMillis()
         val existingMessages = chatDao.getMessagesForSessionOnce(sessionId)

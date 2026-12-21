@@ -1,9 +1,26 @@
 package com.example.data
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Address
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.CancellationSignal
+import android.os.Looper
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
+import kotlin.coroutines.resume
 
 data class LiveWeatherInfo(
     val temperatureCelsius: Double,
@@ -13,7 +30,8 @@ data class LiveWeatherInfo(
     val humidityPercent: Int? = null,
     val windKmh: Double? = null,
     val isDay: Boolean = true,
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    val isFromDeviceLocation: Boolean = false
 )
 
 sealed interface WeatherUiState {
@@ -26,11 +44,17 @@ interface LiveWeatherService {
     suspend fun fetchCurrentWeather(): Result<LiveWeatherInfo>
 }
 
-class OpenMeteoWeatherService : LiveWeatherService {
+class OpenMeteoWeatherService(
+    private val context: Context? = null
+) : LiveWeatherService {
+
+    private val appContext: Context? = context?.applicationContext
 
     override suspend fun fetchCurrentWeather(): Result<LiveWeatherInfo> = withContext(Dispatchers.IO) {
         try {
-            val geo = resolveApproximateLocation()
+            val deviceGeo = resolveDeviceCurrentLocation()
+            val geo = deviceGeo
+                ?: resolveApproximateLocation()
                 ?: return@withContext Result.failure(IllegalStateException("Location unavailable"))
 
             val weatherUrl =
@@ -45,13 +69,163 @@ class OpenMeteoWeatherService : LiveWeatherService {
 
             val parsed = parseOpenMeteoResponse(
                 jsonText = weatherJson,
-                locationLabel = geo.locationLabel
+                locationLabel = geo.locationLabel,
+                isFromDeviceLocation = deviceGeo != null
             ) ?: return@withContext Result.failure(IllegalStateException("Invalid weather data"))
 
             Result.success(parsed)
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private suspend fun resolveDeviceCurrentLocation(): GeoPoint? {
+        val ctx = appContext ?: return null
+        if (!hasLocationPermission(ctx)) return null
+
+        val locationManager = ctx.getSystemService(LocationManager::class.java) ?: return null
+        val freshLocation = getFreshDeviceLocation(locationManager) ?: return null
+        val label = reverseGeocodeLabel(ctx, freshLocation.latitude, freshLocation.longitude)
+            ?: "Current Location"
+        return GeoPoint(
+            latitude = freshLocation.latitude,
+            longitude = freshLocation.longitude,
+            locationLabel = label
+        )
+    }
+
+    private fun hasLocationPermission(ctx: Context): Boolean {
+        return ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun getFreshDeviceLocation(locationManager: LocationManager): Location? {
+        val providers = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                locationManager.isProviderEnabled(LocationManager.FUSED_PROVIDER)
+            ) {
+                add(LocationManager.FUSED_PROVIDER)
+            }
+            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                add(LocationManager.NETWORK_PROVIDER)
+            }
+            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                add(LocationManager.GPS_PROVIDER)
+            }
+            add(LocationManager.PASSIVE_PROVIDER)
+        }
+
+        val candidates = providers.mapNotNull { provider ->
+            try {
+                locationManager.getLastKnownLocation(provider)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val bestLastKnown = candidates.maxByOrNull { it.time }
+        val maxFreshAgeMs = 15 * 60 * 1000L
+        if (bestLastKnown != null && (System.currentTimeMillis() - bestLastKnown.time) <= maxFreshAgeMs) {
+            return bestLastKnown
+        }
+
+        val activeProvider = providers.firstOrNull { it != LocationManager.PASSIVE_PROVIDER }
+            ?: return bestLastKnown
+
+        val freshFix = withTimeoutOrNull(4_500L) {
+            requestSingleLocationFix(locationManager, activeProvider)
+        }
+        return freshFix ?: bestLastKnown
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun requestSingleLocationFix(
+        locationManager: LocationManager,
+        provider: String
+    ): Location? = suspendCancellableCoroutine { cont ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val signal = CancellationSignal()
+            cont.invokeOnCancellation { signal.cancel() }
+            try {
+                locationManager.getCurrentLocation(
+                    provider,
+                    signal,
+                    ContextCompat.getMainExecutor(appContext!!)
+                ) { location ->
+                    if (cont.isActive) cont.resume(location)
+                }
+            } catch (_: Exception) {
+                if (cont.isActive) cont.resume(null)
+            }
+        } else {
+            val listener = object : LocationListener {
+                override fun onLocationChanged(location: Location) {
+                    try {
+                        locationManager.removeUpdates(this)
+                    } catch (_: Exception) {
+                    }
+                    if (cont.isActive) cont.resume(location)
+                }
+                override fun onProviderEnabled(provider: String) {}
+                override fun onProviderDisabled(provider: String) {}
+            }
+            cont.invokeOnCancellation {
+                try {
+                    locationManager.removeUpdates(listener)
+                } catch (_: Exception) {
+                }
+            }
+            try {
+                @Suppress("DEPRECATION")
+                locationManager.requestSingleUpdate(provider, listener, Looper.getMainLooper())
+            } catch (_: Exception) {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+    }
+
+    private suspend fun reverseGeocodeLabel(
+        ctx: Context,
+        latitude: Double,
+        longitude: Double
+    ): String? {
+        try {
+            if (Geocoder.isPresent()) {
+                val geocoder = Geocoder(ctx, Locale.getDefault())
+                val address: Address? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    withTimeoutOrNull(2_500L) {
+                        suspendCancellableCoroutine { cont ->
+                            geocoder.getFromLocation(latitude, longitude, 1) { list ->
+                                if (cont.isActive) cont.resume(list.firstOrNull())
+                            }
+                        }
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    geocoder.getFromLocation(latitude, longitude, 1)?.firstOrNull()
+                }
+                if (address != null) {
+                    val city = address.locality?.trim().orEmpty()
+                        .ifEmpty { address.subAdminArea?.trim().orEmpty() }
+                    val region = address.adminArea?.trim().orEmpty()
+                    val country = address.countryName?.trim().orEmpty()
+                    val label = formatPlaceLabel(city, region, country)
+                    if (label != null) return label
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        // Fallback HTTPS reverse geocoding when Android Geocoder backend is unavailable
+        val reverseUrl =
+            "https://api.bigdatacloud.net/data/reverse-geocode-client" +
+                "?latitude=$latitude&longitude=$longitude&localityLanguage=en"
+        httpGetJson(reverseUrl)?.let { body ->
+            parseBigDataCloudReverseResponse(body)?.let { return it }
+        }
+        return null
     }
 
     private fun resolveApproximateLocation(): GeoPoint? {
@@ -176,9 +350,29 @@ class OpenMeteoWeatherService : LiveWeatherService {
             return GeoPoint(lat, lon, label)
         }
 
+        internal fun formatPlaceLabel(city: String, region: String, country: String): String? {
+            return when {
+                city.isNotEmpty() && region.isNotEmpty() && !city.equals(region, ignoreCase = true) -> "$city, $region"
+                city.isNotEmpty() && country.isNotEmpty() -> "$city, $country"
+                city.isNotEmpty() -> city
+                region.isNotEmpty() -> region
+                country.isNotEmpty() -> country
+                else -> null
+            }
+        }
+
+        internal fun parseBigDataCloudReverseResponse(jsonText: String): String? {
+            val city = extractJsonString(jsonText, "city").orEmpty()
+                .ifEmpty { extractJsonString(jsonText, "locality").orEmpty() }
+            val region = extractJsonString(jsonText, "principalSubdivision").orEmpty()
+            val country = extractJsonString(jsonText, "countryName").orEmpty()
+            return formatPlaceLabel(city, region, country)
+        }
+
         fun parseOpenMeteoResponse(
             jsonText: String,
-            locationLabel: String
+            locationLabel: String,
+            isFromDeviceLocation: Boolean = false
         ): LiveWeatherInfo? {
             val currentBlock = extractNestedObject(jsonText, "current") ?: return null
             val temp = extractJsonDouble(currentBlock, "temperature_2m") ?: return null
@@ -194,7 +388,8 @@ class OpenMeteoWeatherService : LiveWeatherService {
                 locationLabel = locationLabel,
                 humidityPercent = humidity,
                 windKmh = wind,
-                isDay = isDay
+                isDay = isDay,
+                isFromDeviceLocation = isFromDeviceLocation
             )
         }
 

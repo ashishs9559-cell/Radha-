@@ -19,27 +19,22 @@ import com.example.ai.brain.MemoryEngine
 import com.example.ai.brain.RadhaBrain
 import com.example.ai.providers.GeminiProvider
 import com.example.ai.providers.ProviderManager
-import com.example.call.CallAssistantCoordinator
 import com.example.call.WakeWordService
 import com.example.commands.CommandRouter
 import com.example.control.AndroidAppController
 import com.example.control.AppControlCommand
 import com.example.control.ConnectedAppStatus
+import com.example.control.InstalledAppInfo
+import com.example.control.InstalledAppsRepository
 import com.example.control.QuickAppAction
 import com.example.control.RadhaAccessibilityService
 import com.example.control.ReminderScheduler
 import com.example.control.ReminderTimeParser
 import com.example.control.ScreenAutomationCoordinator
 import com.example.data.AssistantLanguage
-import com.example.data.CallApprovalMode
-import com.example.data.CallPermissionStatus
-import com.example.data.CallSummary
-import com.example.data.CallSummaryRepository
 import com.example.data.ChatMessage
 import com.example.data.ChatRepository
 import com.example.data.ChatSessionSummary
-import com.example.data.LiveCallPhase
-import com.example.data.LiveCallState
 import com.example.data.LiveWeatherService
 import com.example.data.MemoryCategory
 import com.example.data.MemoryRepository
@@ -62,9 +57,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
@@ -79,7 +77,6 @@ data class RadhaUiState(
     val messages: List<ChatMessage> = emptyList(),
     val sessions: List<ChatSessionSummary> = emptyList(),
     val memories: List<PersonalMemory> = emptyList(),
-    val callSummaries: List<CallSummary> = emptyList(),
     val quickAppActions: List<QuickAppAction> = emptyList(),
     val connectedAppStatuses: List<ConnectedAppStatus> = emptyList(),
     val settings: UserSettings = UserSettings(),
@@ -99,24 +96,18 @@ data class RadhaUiState(
     val errorMessage: String? = null,
     val canRetryLastPrompt: Boolean = false,
     val orbFocusExpanded: Boolean = true,
-    val liveCallState: LiveCallState = LiveCallState(),
-    val callPermissionStatus: CallPermissionStatus = CallPermissionStatus(),
-    val hasOverlayPermission: Boolean = false,
     val isIgnoringBatteryOptimizations: Boolean = false,
     val isAccessibilityEnabled: Boolean = false,
+    val isDefaultLauncher: Boolean = false,
     val pendingSecurityConfirmation: PendingSecurityConfirmation? = null,
     val weatherState: WeatherUiState = WeatherUiState.Loading
 ) {
     val orbState: OrbState
         get() = when {
-            liveCallState.phase == LiveCallPhase.ACTIVE_LISTENING_CALLER -> OrbState.LISTENING
-            liveCallState.phase == LiveCallPhase.ACTIVE_THINKING_REPLY -> OrbState.THINKING
-            liveCallState.phase == LiveCallPhase.ACTIVE_SPEAKING_GREETING ||
-                liveCallState.phase == LiveCallPhase.ACTIVE_SPEAKING_REPLY -> OrbState.SPEAKING
             isListening -> OrbState.LISTENING
             isThinking -> OrbState.THINKING
             isSpeaking -> OrbState.SPEAKING
-            errorMessage != null || liveCallState.errorMessage != null -> OrbState.ERROR
+            errorMessage != null -> OrbState.ERROR
             else -> OrbState.IDLE
         }
 }
@@ -128,9 +119,9 @@ private data class InternalTransientState(
     val errorMessage: String? = null,
     val lastFailedPrompt: String? = null,
     val orbFocusExpanded: Boolean = true,
-    val hasOverlayPermission: Boolean = false,
     val isIgnoringBatteryOptimizations: Boolean = false,
     val isAccessibilityEnabled: Boolean = false,
+    val isDefaultLauncher: Boolean = false,
     val connectedAppStatuses: List<ConnectedAppStatus> = emptyList(),
     val pendingSecurityConfirmation: PendingSecurityConfirmation? = null,
     val weatherState: WeatherUiState = WeatherUiState.Loading
@@ -143,10 +134,8 @@ class RadhaViewModel(
     private val aiService: RadhaAiService,
     private val voiceInputManager: VoiceInputManager,
     private val ttsManager: TextToSpeechManager,
-    private val callAssistantCoordinator: CallAssistantCoordinator? = null,
     private val wakeWordManager: WakeWordManager? = null,
     private val memoryRepository: MemoryRepository? = null,
-    private val callSummaryRepository: CallSummaryRepository? = null,
     private val appController: AndroidAppController? = null,
     private val releaseAudioManagersOnClear: Boolean = true,
     private val isAppForegroundFlow: StateFlow<Boolean>? = null,
@@ -154,7 +143,8 @@ class RadhaViewModel(
     private val weatherService: LiveWeatherService = OpenMeteoWeatherService(),
     private val reminderScheduler: ReminderScheduler? = null,
     private val radhaBrain: RadhaBrain? = null,
-    private val voiceSessionManager: VoiceSessionManager? = null
+    private val voiceSessionManager: VoiceSessionManager? = null,
+    private val installedAppsRepository: InstalledAppsRepository? = null
 ) : ViewModel() {
 
     companion object {
@@ -179,9 +169,6 @@ class RadhaViewModel(
             connectedAppStatuses = appController?.getConnectedAppStatuses().orEmpty()
         )
     )
-    private val permissionStatusFlow = MutableStateFlow(
-        callAssistantCoordinator?.checkPermissions() ?: CallPermissionStatus()
-    )
     private var generationJob: Job? = null
     private var startListeningJob: Job? = null
     @Volatile
@@ -202,9 +189,6 @@ class RadhaViewModel(
     private val settingsFlow = settingsRepository.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserSettings())
 
-    private val callStateFlow = callAssistantCoordinator?.liveCallState
-        ?: MutableStateFlow(LiveCallState())
-
     private val wakeStateFlow = wakeWordManager?.state
         ?: MutableStateFlow(WakeWordState())
 
@@ -212,9 +196,14 @@ class RadhaViewModel(
         ?.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
         ?: MutableStateFlow(emptyList())
 
-    private val callSummariesFlow = callSummaryRepository?.observeCallSummaries()
-        ?.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-        ?: MutableStateFlow(emptyList())
+    val installedApps: StateFlow<List<InstalledAppInfo>> =
+        installedAppsRepository?.apps ?: MutableStateFlow(emptyList())
+
+    val isLoadingInstalledApps: StateFlow<Boolean> =
+        installedAppsRepository?.isLoading ?: MutableStateFlow(false)
+
+    val openAllAppsDrawerEvents: SharedFlow<Unit> =
+        installedAppsRepository?.openDrawerEvents ?: MutableSharedFlow<Unit>().asSharedFlow()
 
     val uiState: StateFlow<RadhaUiState> = combine(
         activeSessionIdFlow,
@@ -224,11 +213,8 @@ class RadhaViewModel(
         voiceInputManager.state,
         ttsManager.state,
         transientState,
-        callStateFlow,
-        permissionStatusFlow,
         wakeStateFlow,
-        memoriesFlow,
-        callSummariesFlow
+        memoriesFlow
     ) { values ->
         val sessionId = values[0] as Long?
         @Suppress("UNCHECKED_CAST")
@@ -239,13 +225,9 @@ class RadhaViewModel(
         val voice = values[4] as com.example.voice.VoiceInputState
         val tts = values[5] as com.example.voice.TtsState
         val transient = values[6] as InternalTransientState
-        val callState = values[7] as LiveCallState
-        val permStatus = values[8] as CallPermissionStatus
-        val wakeState = values[9] as WakeWordState
+        val wakeState = values[7] as WakeWordState
         @Suppress("UNCHECKED_CAST")
-        val memories = values[10] as List<PersonalMemory>
-        @Suppress("UNCHECKED_CAST")
-        val callSummaries = values[11] as List<CallSummary>
+        val memories = values[8] as List<PersonalMemory>
 
         val combinedError = transient.errorMessage ?: voice.errorMessage ?: wakeState.errorMessage
 
@@ -254,7 +236,6 @@ class RadhaViewModel(
             messages = messages,
             sessions = sessions,
             memories = memories,
-            callSummaries = callSummaries,
             quickAppActions = appController?.quickActions.orEmpty(),
             connectedAppStatuses = transient.connectedAppStatuses.ifEmpty {
                 appController?.getConnectedAppStatuses().orEmpty()
@@ -276,11 +257,9 @@ class RadhaViewModel(
             errorMessage = combinedError,
             canRetryLastPrompt = transient.lastFailedPrompt != null && !transient.isThinking,
             orbFocusExpanded = transient.orbFocusExpanded,
-            liveCallState = callState,
-            callPermissionStatus = permStatus,
-            hasOverlayPermission = transient.hasOverlayPermission,
             isIgnoringBatteryOptimizations = transient.isIgnoringBatteryOptimizations,
             isAccessibilityEnabled = transient.isAccessibilityEnabled,
+            isDefaultLauncher = transient.isDefaultLauncher,
             pendingSecurityConfirmation = transient.pendingSecurityConfirmation,
             weatherState = transient.weatherState
         )
@@ -300,7 +279,11 @@ class RadhaViewModel(
 
         viewModelScope.launch {
             voiceInputManager.finalTranscripts.collect { spokenText ->
-                sendMessageInternal(spokenText, skipSecurityCheck = false, fromVoice = true)
+                if (com.example.ai.brain.UnderstandingEngine.isStopVoicePhrase(spokenText)) {
+                    handleStopVoiceCommand(spokenText)
+                } else {
+                    sendMessageInternal(spokenText, skipSecurityCheck = false, fromVoice = true)
+                }
             }
         }
 
@@ -308,7 +291,7 @@ class RadhaViewModel(
             viewModelScope.launch {
                 wakeWordManager.wakeEvents.collect { event ->
                     // When MainActivity is in background, BackgroundVoiceCoordinator handles
-                    // the Home Screen floating overlay instead of MainActivity/ViewModel.
+                    // voice commands silently via notification without launching a popup overlay.
                     if (isAppForegroundFlow != null && !isAppForegroundFlow.value) {
                         return@collect
                     }
@@ -319,7 +302,11 @@ class RadhaViewModel(
                         wakeWordManager.pauseTemporarily()
 
                         val cmd = event.commandText?.trim()
-                        if (!cmd.isNullOrBlank()) {
+                        if (!cmd.isNullOrBlank() &&
+                            com.example.ai.brain.UnderstandingEngine.isStopVoicePhrase(cmd)
+                        ) {
+                            handleStopVoiceCommand(cmd)
+                        } else if (!cmd.isNullOrBlank()) {
                             sendMessageInternal(cmd, skipSecurityCheck = false, fromVoice = true)
                         } else {
                             val s = settingsFlow.value
@@ -349,13 +336,11 @@ class RadhaViewModel(
                     voiceInputManager.state,
                     ttsManager.state,
                     transientState,
-                    settingsFlow,
-                    callStateFlow
-                ) { voice, tts, transient, settings, callState ->
+                    settingsFlow
+                ) { voice, tts, transient, settings ->
                     val busy = voice.isListening ||
                         tts.isSpeaking ||
-                        transient.isThinking ||
-                        callState.isCallConversationActive
+                        transient.isThinking
                     Triple(settings.wakeWordEnabled, settings.language, busy)
                 }
                     .distinctUntilChanged()
@@ -365,7 +350,16 @@ class RadhaViewModel(
                         if (busy) {
                             wakeWordManager.pauseTemporarily()
                         } else if (!handlingWakePrompt) {
-                            wakeWordManager.resumeIfArmed(lang)
+                            delay(VoiceSessionManager.DEFAULT_TTS_ECHO_COOLDOWN_MS)
+                            val stillIdle = !voiceInputManager.state.value.isListening &&
+                                !ttsManager.state.value.isSpeaking &&
+                                !transientState.value.isThinking &&
+                                !handlingWakePrompt &&
+                                settingsFlow.value.wakeWordEnabled &&
+                                (isAppForegroundFlow == null || isAppForegroundFlow.value)
+                            if (stillIdle) {
+                                wakeWordManager.resumeIfArmed(lang)
+                            }
                         }
                     }
             }
@@ -821,19 +815,20 @@ class RadhaViewModel(
     fun startListening() {
         startListeningJob?.cancel()
         voiceTurnInitiatedSession = true
-        val wakeState = wakeWordManager?.state?.value
-        val needMicHandoff = wakeState != null &&
+        val manager = wakeWordManager
+        val wakeState = manager?.state?.value
+        val needMicHandoff = manager != null && wakeState != null &&
             (wakeState.isListeningForWakeWord || (settingsFlow.value.wakeWordEnabled && !wakeState.isPaused))
-        wakeWordManager?.pauseTemporarily()
         ttsManager.stop()
         transientState.update { it.copy(errorMessage = null, orbFocusExpanded = true) }
         if (needMicHandoff) {
             startListeningJob = viewModelScope.launch {
-                delay(220L)
+                manager.pauseAndAwaitRelease()
                 voiceSessionManager?.enterRecording(owner = "FOREGROUND_VOICE", armContinuousFollowUp = true)
                 voiceInputManager.startListening(settingsFlow.value.language)
             }
         } else {
+            manager?.pauseTemporarily()
             voiceSessionManager?.enterRecording(owner = "FOREGROUND_VOICE", armContinuousFollowUp = true)
             voiceInputManager.startListening(settingsFlow.value.language)
         }
@@ -842,8 +837,64 @@ class RadhaViewModel(
     fun stopListening() {
         startListeningJob?.cancel()
         voiceTurnInitiatedSession = false
-        voiceSessionManager?.endConversationSession(keepWakeArmed = false)
+        voiceSessionManager?.endConversationSession(keepWakeArmed = settingsFlow.value.wakeWordEnabled)
         voiceInputManager.stopListening()
+    }
+
+    private fun handleStopVoiceCommand(rawText: String) {
+        startListeningJob?.cancel()
+        generationJob?.cancel()
+        voiceTurnInitiatedSession = false
+        voiceInputManager.stopListening()
+        voiceInputManager.clearError()
+        ttsManager.stop()
+
+        val s = settingsFlow.value
+        val owner = s.ownerName.ifBlank { "Ashish" }
+        val isEnglish = s.language == AssistantLanguage.ENGLISH ||
+            (s.language == AssistantLanguage.AUTO &&
+                !rawText.contains(Regex("[\\u0900-\\u097F]")) &&
+                rawText.lowercase().matches(Regex(".*\\b(stop|off|sleep|bye|goodbye|thanks|thank you)\\b.*")) &&
+                !rawText.lowercase().contains("radha") &&
+                !rawText.lowercase().contains("band") &&
+                !rawText.lowercase().contains("ruko") &&
+                !rawText.lowercase().contains("chup") &&
+                !rawText.lowercase().contains("bas"))
+
+        val stopReply = if (isEnglish) {
+            "Okay $owner, I'm off. Say 'Hey RADHA' or 'Hey AI' anytime to wake me up."
+        } else {
+            "ठीक है $owner, मैं बंद हो गई। ज़रूरत हो तो 'Hey RADHA' या 'Hey AI' बोलें।"
+        }
+
+        val statusLabel = if (s.wakeWordEnabled) {
+            "Voice off • Say \"Hey RADHA\" or \"Hey AI\""
+        } else {
+            "Voice off"
+        }
+
+        transientState.update {
+            it.copy(
+                isThinking = false,
+                streamingText = "",
+                orbFocusExpanded = false,
+                actionStatusMessage = statusLabel,
+                errorMessage = null
+            )
+        }
+        voiceSessionManager?.endConversationSession(keepWakeArmed = s.wakeWordEnabled)
+
+        if (s.autoSpeak) {
+            ttsManager.speak(
+                text = stopReply,
+                preferredLanguage = if (isEnglish) AssistantLanguage.ENGLISH else AssistantLanguage.HINDI,
+                femalePreferred = s.femaleVoicePreferred,
+                speechRate = s.speechRate,
+                speechPitch = s.speechPitch,
+                humanAiVoice = s.humanAiVoiceEnabled,
+                voicePersona = s.voicePersona
+            )
+        }
     }
 
     fun reportError(message: String) {
@@ -852,7 +903,27 @@ class RadhaViewModel(
 
     fun dismissError() {
         voiceInputManager.clearError()
+        wakeWordManager?.clearError()
         transientState.update { it.copy(errorMessage = null) }
+    }
+
+    fun clearMicPermissionError(micErrorText: String) {
+        val currentTransient = transientState.value.errorMessage
+        if (currentTransient == micErrorText ||
+            currentTransient?.contains("microphone", ignoreCase = true) == true
+        ) {
+            transientState.update { it.copy(errorMessage = null) }
+        }
+        val currentWake = wakeWordManager?.state?.value?.errorMessage
+        if (currentWake?.contains("microphone", ignoreCase = true) == true) {
+            wakeWordManager.clearError()
+        }
+        val currentVoice = voiceInputManager.state.value.errorMessage
+        if (currentVoice?.contains("microphone", ignoreCase = true) == true ||
+            currentVoice?.contains("permission", ignoreCase = true) == true
+        ) {
+            voiceInputManager.clearError()
+        }
     }
 
     fun toggleSpeakMessage(message: ChatMessage) {
@@ -1051,6 +1122,36 @@ class RadhaViewModel(
         }
     }
 
+    suspend fun shouldPromptLocationOnStartup(context: Context): Boolean {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return false
+        return !settingsRepository.hasPromptedLocationPermission.first()
+    }
+
+    fun markLocationPermissionPrompted() {
+        viewModelScope.launch {
+            settingsRepository.markLocationPermissionPrompted()
+        }
+    }
+
+    fun refreshWeatherIfLocationGranted(context: Context) {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return
+        val current = transientState.value.weatherState
+        val isFreshDeviceWeather = current is WeatherUiState.Ready &&
+            current.info.isFromDeviceLocation &&
+            (System.currentTimeMillis() - current.info.updatedAtMillis) < 10 * 60 * 1000L
+        if (!isFreshDeviceWeather) {
+            refreshWeather(speakSummary = false)
+        }
+    }
+
     fun setSpeechRate(rate: Float) {
         viewModelScope.launch {
             settingsRepository.setSpeechRate(rate)
@@ -1067,6 +1168,14 @@ class RadhaViewModel(
         viewModelScope.launch {
             settingsRepository.setWakeWordEnabled(enabled)
             if (enabled) {
+                val micGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!micGranted) {
+                    Log.w(TAG, "RECORD_AUDIO not granted; deferring WakeWordService start until permission is granted")
+                    return@launch
+                }
                 wakeWordManager?.start(settingsFlow.value.language)
                 try {
                     ContextCompat.startForegroundService(
@@ -1116,20 +1225,39 @@ class RadhaViewModel(
     }
 
     fun refreshOverlayAndBatteryStatus(context: Context) {
-        val canDraw = Settings.canDrawOverlays(context)
         val powerManager = context.getSystemService(PowerManager::class.java)
         val ignoringBattery = powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
         val appsStatus = appController?.getConnectedAppStatuses().orEmpty()
         val accessibilityActive = screenAutomationCoordinator?.isAccessibilityEnabled()
             ?: RadhaAccessibilityService.isServiceEnabled(context)
+        val defaultLauncher = InstalledAppsRepository.isDefaultLauncher(context)
         transientState.update {
             it.copy(
-                hasOverlayPermission = canDraw,
                 isIgnoringBatteryOptimizations = ignoringBattery,
                 isAccessibilityEnabled = accessibilityActive,
+                isDefaultLauncher = defaultLauncher,
                 connectedAppStatuses = appsStatus
             )
         }
+    }
+
+    // --- All Apps Drawer & Launcher Controls ---
+
+    fun refreshInstalledApps() {
+        installedAppsRepository?.refresh()
+    }
+
+    fun launchInstalledApp(app: InstalledAppInfo) {
+        val launched = installedAppsRepository?.launchApp(app) ?: false
+        if (!launched) {
+            transientState.update {
+                it.copy(errorMessage = "Could not launch ${app.label}.")
+            }
+        }
+    }
+
+    fun openInstalledAppInfo(packageName: String) {
+        installedAppsRepository?.openAppInfo(packageName)
     }
 
     fun confirmPendingSecurityAction() {
@@ -1150,88 +1278,6 @@ class RadhaViewModel(
                 actionStatusMessage = "सुरक्षा के लिए यह कार्य रद्द कर दिया गया है।"
             )
         }
-    }
-
-    // --- Call Assistant Controls ---
-
-    fun refreshCallPermissions(context: Context) {
-        refreshOverlayAndBatteryStatus(context)
-        val status = callAssistantCoordinator?.checkPermissions(context) ?: return
-        permissionStatusFlow.value = status
-        if (!status.allCoreGranted && settingsFlow.value.callAssistantEnabled) {
-            viewModelScope.launch {
-                settingsRepository.setCallAssistantEnabled(false)
-            }
-        }
-    }
-
-    fun setCallAssistantEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.setCallAssistantEnabled(enabled)
-        }
-    }
-
-    fun setCallApprovalMode(mode: CallApprovalMode) {
-        viewModelScope.launch {
-            settingsRepository.setCallApprovalMode(mode)
-        }
-    }
-
-    fun setCallAutoAnswerDelaySec(seconds: Int) {
-        viewModelScope.launch {
-            settingsRepository.setCallAutoAnswerDelaySec(seconds)
-        }
-    }
-
-    fun setCallUseSpeakerphone(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.setCallUseSpeakerphone(enabled)
-        }
-    }
-
-    fun setCallGreeting(greeting: String) {
-        viewModelScope.launch {
-            settingsRepository.setCallGreeting(greeting)
-        }
-    }
-
-    fun approveIncomingCallWithRadha() {
-        callAssistantCoordinator?.approveAndStartCallAssistant()
-    }
-
-    fun dismissIncomingCallPrompt() {
-        callAssistantCoordinator?.dismissIncomingPrompt()
-    }
-
-    fun takeOverCallManually() {
-        callAssistantCoordinator?.takeOverCallManually()
-    }
-
-    fun resumeCallAssistant() {
-        callAssistantCoordinator?.resumeCallAssistantOnActiveCall()
-    }
-
-    fun endCallAndStopAssistant() {
-        callAssistantCoordinator?.endCallAndStopAssistant()
-    }
-
-    fun stopActiveCallAssistant() {
-        callAssistantCoordinator?.takeOverCallManually()
-    }
-
-    fun dismissCallSummary() {
-        callAssistantCoordinator?.dismissCallSummary()
-    }
-
-    fun deleteCallSummary(summaryId: Long) {
-        viewModelScope.launch {
-            callSummaryRepository?.deleteSummary(summaryId)
-        }
-    }
-
-    fun openCallTranscript(sessionId: Long) {
-        dismissCallSummary()
-        selectSession(sessionId)
     }
 
     // --- Personal Memory Controls ---
@@ -1302,10 +1348,8 @@ class RadhaViewModelFactory(
     private val aiService: RadhaAiService,
     private val voiceInputManager: VoiceInputManager,
     private val ttsManager: TextToSpeechManager,
-    private val callAssistantCoordinator: CallAssistantCoordinator? = null,
     private val wakeWordManager: WakeWordManager? = null,
     private val memoryRepository: MemoryRepository? = null,
-    private val callSummaryRepository: CallSummaryRepository? = null,
     private val appController: AndroidAppController? = null,
     private val releaseAudioManagersOnClear: Boolean = true,
     private val isAppForegroundFlow: StateFlow<Boolean>? = null,
@@ -1313,7 +1357,8 @@ class RadhaViewModelFactory(
     private val weatherService: LiveWeatherService = OpenMeteoWeatherService(),
     private val reminderScheduler: ReminderScheduler? = null,
     private val radhaBrain: RadhaBrain? = null,
-    private val voiceSessionManager: VoiceSessionManager? = null
+    private val voiceSessionManager: VoiceSessionManager? = null,
+    private val installedAppsRepository: InstalledAppsRepository? = null
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1324,10 +1369,8 @@ class RadhaViewModelFactory(
                 aiService = aiService,
                 voiceInputManager = voiceInputManager,
                 ttsManager = ttsManager,
-                callAssistantCoordinator = callAssistantCoordinator,
                 wakeWordManager = wakeWordManager,
                 memoryRepository = memoryRepository,
-                callSummaryRepository = callSummaryRepository,
                 appController = appController,
                 releaseAudioManagersOnClear = releaseAudioManagersOnClear,
                 isAppForegroundFlow = isAppForegroundFlow,
@@ -1335,7 +1378,8 @@ class RadhaViewModelFactory(
                 weatherService = weatherService,
                 reminderScheduler = reminderScheduler,
                 radhaBrain = radhaBrain,
-                voiceSessionManager = voiceSessionManager
+                voiceSessionManager = voiceSessionManager,
+                installedAppsRepository = installedAppsRepository
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

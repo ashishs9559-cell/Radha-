@@ -419,8 +419,7 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
                 withTimeoutOrNull(18_000L) {
                     RadhaAppGraph.ensureInitialized(context.applicationContext)
                     val settings = RadhaAppGraph.settingsRepository.settings.first()
-                    val onCall = RadhaAppGraph.callAssistantCoordinator.liveCallState.value.isCallConversationActive
-                    if (settings.autoSpeak && !onCall) {
+                    if (settings.autoSpeak) {
                         val spoken = if (settings.language == AssistantLanguage.ENGLISH) {
                             "Hey ${settings.ownerName}, gentle reminder: $reminderText"
                         } else {

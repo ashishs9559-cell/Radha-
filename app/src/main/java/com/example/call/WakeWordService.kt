@@ -1,10 +1,14 @@
 package com.example.call
 
+import android.Manifest
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -14,6 +18,10 @@ import kotlinx.coroutines.launch
 
 class WakeWordService : Service() {
 
+    companion object {
+        private const val TAG = "WakeWordService"
+    }
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -21,10 +29,10 @@ class WakeWordService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         RadhaAppGraph.ensureInitialized(this)
 
-        if (intent?.action == CallNotificationHelper.ACTION_PAUSE_WAKE_WORD) {
+        if (intent?.action == WakeWordNotificationHelper.ACTION_PAUSE_WAKE_WORD) {
             serviceScope.launch {
                 RadhaAppGraph.settingsRepository.setWakeWordEnabled(false)
-                RadhaAppGraph.backgroundVoiceCoordinator.dismissOverlayAndResumeWake()
+                RadhaAppGraph.backgroundVoiceCoordinator.cancelActiveTurn()
                 RadhaAppGraph.wakeWordManager.stop()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -32,15 +40,42 @@ class WakeWordService : Service() {
             return START_NOT_STICKY
         }
 
-        val notification = CallNotificationHelper.buildWakeWordNotification(this)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            startForeground(
-                CallNotificationHelper.NOTIFICATION_ID_WAKE,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
-        } else {
-            startForeground(CallNotificationHelper.NOTIFICATION_ID_WAKE, notification)
+        val micGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!micGranted) {
+            Log.w(TAG, "RECORD_AUDIO not granted; stopping WakeWordService safely")
+            RadhaAppGraph.wakeWordManager.stop()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val notification = WakeWordNotificationHelper.buildWakeWordNotification(this)
+        val startedForeground = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(
+                    WakeWordNotificationHelper.NOTIFICATION_ID_WAKE,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } else {
+                startForeground(WakeWordNotificationHelper.NOTIFICATION_ID_WAKE, notification)
+            }
+            true
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Microphone foreground service restricted by system", e)
+            false
+        } catch (e: Exception) {
+            // Handles Android 12+ ForegroundServiceStartNotAllowedException cleanly
+            Log.w(TAG, "Unable to start foreground WakeWordService", e)
+            false
+        }
+
+        if (!startedForeground) {
+            RadhaAppGraph.wakeWordManager.stop()
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         RadhaAppGraph.backgroundVoiceCoordinator.startCollecting()

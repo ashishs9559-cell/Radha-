@@ -1,8 +1,9 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.app.role.RoleManager
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -81,6 +82,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
@@ -89,11 +91,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.control.AppControlCommand
+import com.example.control.InstalledAppsRepository
 import com.example.data.MemoryCategory
 import com.example.ui.RadhaViewModel
 import com.example.ui.components.ActionStatusBanner
+import com.example.ui.components.AllAppsDrawerOverlay
 import com.example.ui.components.AppControlBottomSheet
-import com.example.ui.components.CallAssistantBottomSheet
 import com.example.ui.components.ChatMessageBubble
 import com.example.ui.components.DashboardBentoRow
 import com.example.ui.components.ErrorBanner
@@ -104,7 +107,6 @@ import com.example.ui.components.FuturisticComposerBar
 import com.example.ui.components.GreetingAndReadyRow
 import com.example.ui.components.HistoryBottomSheet
 import com.example.ui.components.ListeningTranscriptBanner
-import com.example.ui.components.LiveCallAssistantBanner
 import com.example.ui.components.MemoryBottomSheet
 import com.example.ui.components.RadhaHubMenuSheet
 import com.example.ui.components.RadhaNavTab
@@ -135,6 +137,8 @@ fun RadhaScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+    val isLoadingInstalledApps by viewModel.isLoadingInstalledApps.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
@@ -143,22 +147,25 @@ fun RadhaScreen(
     var inputText by rememberSaveable { mutableStateOf("") }
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
     var showHistorySheet by rememberSaveable { mutableStateOf(false) }
-    var historyInitialTab by rememberSaveable { mutableStateOf(0) }
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
-    var showCallAssistantSheet by rememberSaveable { mutableStateOf(false) }
     var showMemorySheet by rememberSaveable { mutableStateOf(false) }
     var showAppControlSheet by rememberSaveable { mutableStateOf(false) }
     var showHubMenuSheet by rememberSaveable { mutableStateOf(false) }
-    var showOverlayPermissionDialog by rememberSaveable { mutableStateOf(false) }
+    var showAllAppsDrawer by rememberSaveable { mutableStateOf(false) }
+    var showMicPermissionDialog by rememberSaveable { mutableStateOf(false) }
+    var micPermissionNeedsSettings by rememberSaveable { mutableStateOf(false) }
     var showPhotoOptionsDialog by rememberSaveable { mutableStateOf(false) }
     var showCloseupAvatarDialog by rememberSaveable { mutableStateOf(false) }
+    var weatherTapPendingSpeak by rememberSaveable { mutableStateOf(false) }
 
-    BackHandler(enabled = activeTab != RadhaNavTab.HOME) {
+    BackHandler(enabled = activeTab != RadhaNavTab.HOME && !showAllAppsDrawer) {
         activeTab = RadhaNavTab.HOME
+    }
+    BackHandler(enabled = activeTab == RadhaNavTab.HOME && !showAllAppsDrawer) {
+        // Default launcher stays on the Home screen when Back is pressed at root.
     }
 
     val micPermissionDeniedMsg = stringResource(R.string.error_mic_permission_denied)
-    val callPermissionsDeniedMsg = stringResource(R.string.error_call_permissions_denied)
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -173,26 +180,6 @@ fun RadhaScreen(
                 } else {
                     viewModel.reportError("Unable to open the selected photo.")
                 }
-            }
-        }
-    }
-
-    val openOverlaySettings = remember(context) {
-        {
-            val overlayIntent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                "package:${context.packageName}".toUri()
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            try {
-                context.startActivity(overlayIntent)
-            } catch (_: Exception) {
-                val fallback = Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    "package:${context.packageName}".toUri()
-                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                context.startActivity(fallback)
             }
         }
     }
@@ -249,74 +236,106 @@ fun RadhaScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner, context) {
+    val defaultLauncherResult = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.refreshOverlayAndBatteryStatus(context)
+    }
+
+    val requestDefaultLauncher: () -> Unit = remember(context) {
+        {
+            try {
+                val roleIntent = InstalledAppsRepository.createRequestDefaultLauncherIntent(context)
+                defaultLauncherResult.launch(roleIntent)
+            } catch (_: Exception) {
+                val fallback = Intent(Settings.ACTION_HOME_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { context.startActivity(fallback) }
+                    .onFailure {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_SETTINGS).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            )
+                        }
+                    }
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context, micPermissionDeniedMsg) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshCallPermissions(context)
+                viewModel.refreshOverlayAndBatteryStatus(context)
+                val micGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (micGranted) {
+                    micPermissionNeedsSettings = false
+                    showMicPermissionDialog = false
+                    viewModel.clearMicPermissionError(micPermissionDeniedMsg)
+                }
                 viewModel.syncWakeWordServiceIfNeeded(context)
+                viewModel.refreshWeatherIfLocationGranted(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        val speakNow = weatherTapPendingSpeak
+        weatherTapPendingSpeak = false
+        viewModel.markLocationPermissionPrompted()
+        viewModel.refreshWeather(speakSummary = speakNow)
+    }
+
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
-        viewModel.refreshCallPermissions(context)
+        viewModel.refreshOverlayAndBatteryStatus(context)
         if (isGranted) {
+            micPermissionNeedsSettings = false
+            showMicPermissionDialog = false
+            viewModel.clearMicPermissionError(micPermissionDeniedMsg)
             viewModel.syncWakeWordServiceIfNeeded(context)
             viewModel.startListening()
         } else {
+            val activity = context.findActivity()
+            micPermissionNeedsSettings = activity != null &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
             viewModel.reportError(micPermissionDeniedMsg)
+            showMicPermissionDialog = true
         }
     }
 
     val wakeWordPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        viewModel.refreshCallPermissions(context)
+        viewModel.refreshOverlayAndBatteryStatus(context)
         val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (micGranted) {
+            micPermissionNeedsSettings = false
+            showMicPermissionDialog = false
+            viewModel.clearMicPermissionError(micPermissionDeniedMsg)
             viewModel.setWakeWordEnabled(context, true)
-            if (!Settings.canDrawOverlays(context)) {
-                showOverlayPermissionDialog = true
-            }
         } else {
+            val activity = context.findActivity()
+            micPermissionNeedsSettings = activity != null &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
             viewModel.setWakeWordEnabled(context, false)
             viewModel.reportError(micPermissionDeniedMsg)
+            showMicPermissionDialog = true
         }
     }
 
-    val callPermissionsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        viewModel.refreshCallPermissions(context)
-        val phoneGranted = results[Manifest.permission.READ_PHONE_STATE] == true ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
-        val answerGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            results[Manifest.permission.ANSWER_PHONE_CALLS] == true ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED
-        } else true
-        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-
-        if (phoneGranted && answerGranted && micGranted) {
-            viewModel.setCallAssistantEnabled(true)
-        } else {
-            viewModel.setCallAssistantEnabled(false)
-            viewModel.reportError(callPermissionsDeniedMsg)
-        }
-    }
-
-    val callScreeningRoleLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) {
-        viewModel.refreshCallPermissions(context)
-    }
-
-    val toggleWakeWord = remember(context) {
+    val toggleWakeWord = remember(context, micPermissionNeedsSettings) {
         { wantEnable: Boolean ->
             if (!wantEnable) {
                 viewModel.setWakeWordEnabled(context, false)
@@ -334,9 +353,9 @@ fun RadhaScreen(
 
                 if (micGranted && notifGranted) {
                     viewModel.setWakeWordEnabled(context, true)
-                    if (!Settings.canDrawOverlays(context)) {
-                        showOverlayPermissionDialog = true
-                    }
+                } else if (!micGranted && micPermissionNeedsSettings) {
+                    viewModel.reportError(micPermissionDeniedMsg)
+                    showMicPermissionDialog = true
                 } else {
                     val perms = buildList {
                         add(Manifest.permission.RECORD_AUDIO)
@@ -350,35 +369,7 @@ fun RadhaScreen(
         }
     }
 
-    val requestAllCallPermissions = remember(context) {
-        {
-            val perms = buildList {
-                add(Manifest.permission.READ_PHONE_STATE)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    add(Manifest.permission.ANSWER_PHONE_CALLS)
-                }
-                add(Manifest.permission.RECORD_AUDIO)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    add(Manifest.permission.POST_NOTIFICATIONS)
-                }
-            }.toTypedArray()
-            callPermissionsLauncher.launch(perms)
-        }
-    }
-
-    val requestCallScreeningRole = remember(context) {
-        {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val roleManager = context.getSystemService(RoleManager::class.java)
-                if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING)) {
-                    val intent = roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)
-                    callScreeningRoleLauncher.launch(intent)
-                }
-            }
-        }
-    }
-
-    val handleVoiceAction = remember(uiState.isListening, uiState.isSpeaking) {
+    val handleVoiceAction = remember(context, uiState.isListening, uiState.isSpeaking, micPermissionNeedsSettings) {
         {
             when {
                 uiState.isListening -> viewModel.stopListening()
@@ -389,6 +380,10 @@ fun RadhaScreen(
                 ) == PackageManager.PERMISSION_GRANTED -> {
                     viewModel.startListening()
                 }
+                micPermissionNeedsSettings -> {
+                    viewModel.reportError(micPermissionDeniedMsg)
+                    showMicPermissionDialog = true
+                }
                 else -> {
                     audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
@@ -398,11 +393,24 @@ fun RadhaScreen(
 
     LaunchedEffect(Unit) {
         viewModel.syncWakeWordServiceIfNeeded(context)
+        if (viewModel.shouldPromptLocationOnStartup(context)) {
+            viewModel.markLocationPermissionPrompted()
+            locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+        } else {
+            viewModel.refreshWeatherIfLocationGranted(context)
+        }
     }
 
     LaunchedEffect(uiState.settings.wakeWordEnabled) {
         if (uiState.settings.wakeWordEnabled) {
             viewModel.syncWakeWordServiceIfNeeded(context)
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.openAllAppsDrawerEvents.collect {
+            viewModel.refreshInstalledApps()
+            showAllAppsDrawer = true
         }
     }
 
@@ -428,6 +436,23 @@ fun RadhaScreen(
     }
     val latestAssistantMessage = remember(uiState.messages) {
         uiState.messages.lastOrNull { !it.isUser }
+    }
+
+    val isMicPermissionError = remember(uiState.errorMessage, micPermissionDeniedMsg) {
+        val msg = uiState.errorMessage
+        msg != null && (msg == micPermissionDeniedMsg || msg.contains("microphone", ignoreCase = true))
+    }
+    val micBannerActionLabel = stringResource(
+        if (micPermissionNeedsSettings) R.string.mic_dialog_settings_button else R.string.mic_banner_fix_button
+    )
+    val onMicBannerAction = remember(micPermissionNeedsSettings, openAppInfoSettings) {
+        {
+            if (micPermissionNeedsSettings) {
+                openAppInfoSettings()
+            } else {
+                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
     }
 
     Scaffold(
@@ -498,13 +523,8 @@ fun RadhaScreen(
                 Column(modifier = Modifier.fillMaxSize()) {
                     if (activeTab == RadhaNavTab.HOME) {
                         RadhaNeonHomeHeader(
-                            callAssistantActive = uiState.settings.callAssistantEnabled &&
-                                uiState.callPermissionStatus.allCoreGranted,
                             onMenuClick = { showHubMenuSheet = true },
-                            onAvatarBadgeClick = {
-                                viewModel.refreshCallPermissions(context)
-                                showCallAssistantSheet = true
-                            }
+                            onAvatarBadgeClick = { showCloseupAvatarDialog = true }
                         )
 
                         GreetingAndReadyRow(
@@ -512,27 +532,7 @@ fun RadhaScreen(
                             orbState = uiState.orbState,
                             wakeWordEnabled = uiState.settings.wakeWordEnabled,
                             isWakeWordListening = uiState.isWakeWordListening,
-                            onReadyPillClick = { toggleWakeWord(!uiState.settings.wakeWordEnabled) },
-                            callSummaryCount = uiState.callSummaries.size,
-                            onOpenCallSummaries = {
-                                historyInitialTab = 1
-                                showHistorySheet = true
-                            }
-                        )
-
-                        LiveCallAssistantBanner(
-                            callState = uiState.liveCallState,
-                            ownerName = uiState.settings.ownerName,
-                            onAnswerWithRadha = viewModel::approveIncomingCallWithRadha,
-                            onIgnorePrompt = viewModel::dismissIncomingCallPrompt,
-                            onManualTakeover = viewModel::takeOverCallManually,
-                            onEndCall = viewModel::endCallAndStopAssistant,
-                            onResumeCallAssistant = viewModel::resumeCallAssistant,
-                            onOpenCallTranscript = { sessionId ->
-                                viewModel.openCallTranscript(sessionId)
-                                activeTab = RadhaNavTab.VISION
-                            },
-                            onDismissSummary = viewModel::dismissCallSummary
+                            onReadyPillClick = { toggleWakeWord(!uiState.settings.wakeWordEnabled) }
                         )
 
                         Column(
@@ -558,10 +558,6 @@ fun RadhaScreen(
                                 },
                                 onVoiceControlClick = handleVoiceAction,
                                 onPhoneControlClick = { showAppControlSheet = true },
-                                onCallAssistantClick = {
-                                    viewModel.refreshCallPermissions(context)
-                                    showCallAssistantSheet = true
-                                },
                                 onAvatarToggleClick = { showCloseupAvatarDialog = true },
                                 onSmartAssistantClick = { activeTab = RadhaNavTab.VISION },
                                 lastUserPrompt = latestUserPrompt
@@ -593,10 +589,18 @@ fun RadhaScreen(
                                 weatherState = uiState.weatherState,
                                 orbState = uiState.orbState,
                                 voicePersona = uiState.settings.voicePersona,
-                                liveCallState = uiState.liveCallState,
                                 isWakeWordListening = uiState.isWakeWordListening,
                                 onWeatherClick = {
-                                    viewModel.refreshWeather(speakSummary = true)
+                                    val locGranted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (locGranted) {
+                                        viewModel.refreshWeather(speakSummary = true)
+                                    } else {
+                                        weatherTapPendingSpeak = true
+                                        locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                    }
                                 },
                                 onTodayClick = { showMemorySheet = true },
                                 onMoodClick = { viewModel.cycleUserMood() }
@@ -619,7 +623,9 @@ fun RadhaScreen(
                             errorMessage = uiState.errorMessage,
                             canRetry = uiState.canRetryLastPrompt,
                             onRetry = viewModel::retryLastFailedPrompt,
-                            onDismiss = viewModel::dismissError
+                            onDismiss = viewModel::dismissError,
+                            actionLabel = if (isMicPermissionError) micBannerActionLabel else null,
+                            onAction = if (isMicPermissionError) onMicBannerAction else null
                         )
 
                         Spacer(modifier = Modifier.height(12.dp))
@@ -629,10 +635,7 @@ fun RadhaScreen(
                             isThinking = uiState.isThinking,
                             isSpeaking = uiState.isSpeaking,
                             onBackHomeClick = { activeTab = RadhaNavTab.HOME },
-                            onHistoryClick = {
-                                historyInitialTab = 0
-                                showHistorySheet = true
-                            },
+                            onHistoryClick = { showHistorySheet = true },
                             onNewChatClick = { viewModel.startNewChat() }
                         )
 
@@ -676,7 +679,9 @@ fun RadhaScreen(
                             errorMessage = uiState.errorMessage,
                             canRetry = uiState.canRetryLastPrompt,
                             onRetry = viewModel::retryLastFailedPrompt,
-                            onDismiss = viewModel::dismissError
+                            onDismiss = viewModel::dismissError,
+                            actionLabel = if (isMicPermissionError) micBannerActionLabel else null,
+                            onAction = if (isMicPermissionError) onMicBannerAction else null
                         )
 
                         FuturisticComposerBar(
@@ -693,14 +698,14 @@ fun RadhaScreen(
                         Spacer(modifier = Modifier.height(10.dp))
                     }
 
-                    // Persistent Neon Bottom Navigation Bar with Raised Center Crown Orb
+                    // Persistent Neon Bottom Navigation Bar with Raised Center Crown Orb (opens All Apps Drawer)
                     RadhaNeonBottomNavBar(
                         activeTab = activeTab,
                         onSelectHome = { activeTab = RadhaNavTab.HOME },
                         onSelectVision = { activeTab = RadhaNavTab.VISION },
                         onCenterCrownClick = {
-                            activeTab = RadhaNavTab.HOME
-                            handleVoiceAction()
+                            viewModel.refreshInstalledApps()
+                            showAllAppsDrawer = true
                         },
                         onSelectMemory = { showMemorySheet = true },
                         onSelectSettings = { showSettingsSheet = true },
@@ -872,26 +877,6 @@ fun RadhaScreen(
         )
     }
 
-    if (showCallAssistantSheet) {
-        CallAssistantBottomSheet(
-            settings = uiState.settings,
-            permissionStatus = uiState.callPermissionStatus,
-            callSummaryCount = uiState.callSummaries.size,
-            onOpenCallSummaries = {
-                historyInitialTab = 1
-                showHistorySheet = true
-            },
-            onRequestPermissions = requestAllCallPermissions,
-            onRequestCallScreeningRole = requestCallScreeningRole,
-            onToggleEnabled = viewModel::setCallAssistantEnabled,
-            onApprovalModeChange = viewModel::setCallApprovalMode,
-            onAutoDelayChange = viewModel::setCallAutoAnswerDelaySec,
-            onSpeakerphoneChange = viewModel::setCallUseSpeakerphone,
-            onGreetingSave = viewModel::setCallGreeting,
-            onDismiss = { showCallAssistantSheet = false }
-        )
-    }
-
     if (showMemorySheet) {
         MemoryBottomSheet(
             memories = uiState.memories,
@@ -918,15 +903,12 @@ fun RadhaScreen(
     if (showHistorySheet) {
         HistoryBottomSheet(
             sessions = uiState.sessions,
-            callSummaries = uiState.callSummaries,
             activeSessionId = uiState.activeSessionId,
-            initialTab = historyInitialTab,
             onSelectSession = { sessionId ->
                 viewModel.selectSession(sessionId)
                 activeTab = RadhaNavTab.VISION
             },
             onDeleteSession = viewModel::deleteSession,
-            onDeleteCallSummary = viewModel::deleteCallSummary,
             onNewChat = {
                 viewModel.startNewChat()
                 activeTab = RadhaNavTab.VISION
@@ -940,15 +922,15 @@ fun RadhaScreen(
             settings = uiState.settings,
             activeVoiceLabel = uiState.activeVoiceLabel,
             isWakeWordListening = uiState.isWakeWordListening,
-            hasOverlayPermission = uiState.hasOverlayPermission,
             isIgnoringBatteryOptimizations = uiState.isIgnoringBatteryOptimizations,
             isAccessibilityEnabled = uiState.isAccessibilityEnabled,
+            isDefaultLauncher = uiState.isDefaultLauncher,
             onOwnerNameSave = viewModel::setOwnerName,
             onWakeWordToggle = { enabled -> toggleWakeWord(enabled) },
-            onOpenOverlaySettings = openOverlaySettings,
             onOpenBatterySettings = openBatterySettings,
             onOpenAccessibilitySettings = openAccessibilitySettings,
             onOpenAppInfoSettings = openAppInfoSettings,
+            onRequestDefaultLauncher = requestDefaultLauncher,
             onLanguageChange = viewModel::setLanguage,
             onHumanAiVoiceChange = viewModel::setHumanAiVoiceEnabled,
             onVoicePersonaChange = viewModel::setVoicePersona,
@@ -961,28 +943,71 @@ fun RadhaScreen(
         )
     }
 
-    if (showOverlayPermissionDialog) {
+    if (showAllAppsDrawer) {
+        AllAppsDrawerOverlay(
+            apps = installedApps,
+            isLoading = isLoadingInstalledApps,
+            onLaunchApp = { app ->
+                showAllAppsDrawer = false
+                viewModel.launchInstalledApp(app)
+            },
+            onOpenAppInfo = { pkg ->
+                showAllAppsDrawer = false
+                viewModel.openInstalledAppInfo(pkg)
+            },
+            onRefresh = viewModel::refreshInstalledApps,
+            onDismiss = { showAllAppsDrawer = false }
+        )
+    }
+
+    if (showMicPermissionDialog) {
         AlertDialog(
-            onDismissRequest = { showOverlayPermissionDialog = false },
+            onDismissRequest = { showMicPermissionDialog = false },
             containerColor = DeepNavy,
             titleContentColor = StarlightWhite,
             textContentColor = SoftSlate,
-            title = { Text(stringResource(R.string.overlay_dialog_title)) },
-            text = { Text(stringResource(R.string.overlay_dialog_message)) },
+            title = { Text(stringResource(R.string.mic_dialog_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        if (micPermissionNeedsSettings) {
+                            R.string.mic_dialog_settings_message
+                        } else {
+                            R.string.mic_dialog_message
+                        }
+                    )
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        showOverlayPermissionDialog = false
-                        openOverlaySettings()
+                        showMicPermissionDialog = false
+                        if (micPermissionNeedsSettings) {
+                            openAppInfoSettings()
+                        } else {
+                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
                     },
-                    modifier = Modifier.testTag("confirm_overlay_permission_button")
+                    modifier = Modifier.testTag("confirm_mic_permission_button")
                 ) {
-                    Text(stringResource(R.string.overlay_dialog_confirm), color = ElectricCyan)
+                    Text(
+                        stringResource(
+                            if (micPermissionNeedsSettings) {
+                                R.string.mic_dialog_settings_button
+                            } else {
+                                R.string.mic_dialog_grant_button
+                            }
+                        ),
+                        color = ElectricCyan
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showOverlayPermissionDialog = false }) {
-                    Text(stringResource(R.string.overlay_dialog_later), color = SoftSlate)
+                TextButton(
+                    onClick = { showMicPermissionDialog = false },
+                    modifier = Modifier.testTag("dismiss_mic_permission_dialog_button")
+                ) {
+                    Text(stringResource(R.string.cancel), color = SoftSlate)
                 }
             }
         )
@@ -990,19 +1015,12 @@ fun RadhaScreen(
 
     if (showHubMenuSheet) {
         RadhaHubMenuSheet(
-            onHistoryClick = {
-                historyInitialTab = 0
-                showHistorySheet = true
-            },
+            onHistoryClick = { showHistorySheet = true },
             onNewChatClick = {
                 viewModel.startNewChat()
                 activeTab = RadhaNavTab.VISION
             },
             onClearChatClick = { showClearDialog = true },
-            onCallAssistantClick = {
-                viewModel.refreshCallPermissions(context)
-                showCallAssistantSheet = true
-            },
             onMemoryClick = { showMemorySheet = true },
             onAppControlClick = { showAppControlSheet = true },
             onSettingsClick = { showSettingsSheet = true },
@@ -1065,4 +1083,10 @@ private fun decodeScaledBitmap(
     } catch (_: Exception) {
         null
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

@@ -14,7 +14,6 @@ enum class BrainIntent {
     REMINDER,
     MEMORY_SAVE,
     CLARIFICATION_NEEDED,
-    CALL_ASSISTANT,
     CONVERSATION
 }
 
@@ -24,6 +23,8 @@ enum class DetectedUserEmotion {
     TIRED_LOW,
     PLAYFUL,
     FOCUSED,
+    GRATEFUL,
+    CONFUSED,
     NEUTRAL
 }
 
@@ -70,9 +71,28 @@ class UnderstandingEngine {
             options = setOf(RegexOption.IGNORE_CASE)
         )
         private val GOODBYE_REGEX = Regex(
-            pattern = "^\\s*(?:bye|bye\\s+bye|goodbye|bas|band\\s+karo|chup|stop|thank\\s+you|thanks|ok\\s+thanks|धन्यवाद|बंद\\s+करो|बस)\\s*[.!?।]*\\s*$",
+            pattern = "^\\s*(?:(?:hey|ok|okay|please|हे|ओके)\\s+)?(?:(?:radha|rada|ai|a\\.i\\.|राधा|एआई)[,\\s]+)?(?:stop(?:\\s+(?:listening|voice|talking|radha|rada|ai|now))?|voice\\s+off|turn\\s+off|go\\s+to\\s+sleep|sleep|off(?:\\s+ho\\s+jao)?|band(?:\\s+(?:karo|ho\\s+jao))?|ruko|ruk\\s+jao|bas(?:\\s+karo)?|chup(?:\\s+ho\\s+jao)?|so\\s+jao|bye|bye\\s+bye|goodbye|ok\\s+bye|thank\\s+you|thanks|ok\\s+thanks|shukriya|स्टॉप|रुक\\s*जाओ|रुको|बंद\\s*करो|बंद\\s*हो\\s*जाओ|ऑफ\\s*हो\\s*जाओ|चुप(?:\\s*हो\\s*जाओ)?|सो\\s*जाओ|बस(?:\\s*करो)?|बाय|धन्यवाद|शुक्रिया)(?:[,\\s]+(?:radha|rada|ai|a\\.i\\.|राधा|एआई|please))?\\s*[.!?।]*\\s*$",
             options = setOf(RegexOption.IGNORE_CASE)
         )
+
+        /**
+         * Returns true when the user wants to stop/turn off RADHA's active voice session
+         * and return to passive "Hey RADHA" / "Hey AI" standby.
+         * Deliberately returns false for device/media commands like "stop music", "gaana roko",
+         * "alarm band karo", or "stop timer".
+         */
+        fun isStopVoicePhrase(rawInput: String): Boolean {
+            val trimmed = rawInput.trim()
+            if (trimmed.isEmpty()) return false
+            val lower = trimmed.lowercase(Locale.ROOT)
+            val mediaOrDeviceTarget = listOf(
+                "music", "song", "gaana", "gana", "video", "audio", "timer", "alarm",
+                "bluetooth", "wifi", "wi-fi", "hotspot", "torch", "flash", "flashlight",
+                "गाना", "संगीत", "वीडियो", "अलार्म", "टाइमर", "टॉर्च"
+            )
+            if (mediaOrDeviceTarget.any { lower.contains(it) }) return false
+            return GOODBYE_REGEX.matches(trimmed)
+        }
     }
 
     fun understand(
@@ -170,8 +190,6 @@ class UnderstandingEngine {
 
         val isFollowUp = detectFollowUp(normalized, recentHistory)
         val intent = when {
-            normalized.contains("call assistant", ignoreCase = true) ||
-                normalized.contains("incoming call", ignoreCase = true) -> BrainIntent.CALL_ASSISTANT
             QUESTION_START_REGEX.containsMatchIn(normalized) -> BrainIntent.QUESTION
             else -> BrainIntent.CONVERSATION
         }
@@ -187,15 +205,22 @@ class UnderstandingEngine {
     }
 
     fun isEndConversationPhrase(rawInput: String): Boolean {
-        return GOODBYE_REGEX.matches(rawInput.trim())
+        return isStopVoicePhrase(rawInput)
     }
 
     private fun detectLanguage(text: String, preferred: AssistantLanguage): AssistantLanguage {
         if (preferred != AssistantLanguage.AUTO) return preferred
         if (DEVANAGARI_REGEX.containsMatchIn(text)) return AssistantLanguage.HINDI
         val lower = text.lowercase(Locale.ROOT)
-        val hindiMarkers = listOf("kya", "hai", "kaise", "kaisi", "karo", "yaad", "kal", "aaj", "subah", "shaam", "mujhe", "mera", "batao", "kholo")
-        return if (hindiMarkers.any { lower.contains(it) }) {
+        val hindiMarkers = listOf(
+            "kya", "hai", "kaise", "kaisi", "karo", "yaad", "kal", "aaj", "subah", "shaam",
+            "mujhe", "mera", "meri", "mere", "batao", "bata", "kholo", "dikhao", "sunao",
+            "chala", "chalao", "roko", "band", "agla", "pichhla", "pichla", "saare", "sabhi",
+            "tum", "tumhara", "aap", "aapka", "abhi", "kitna", "kitni", "kitne", "mausam",
+            "din", "dost", "yaar", "bhai", "shukriya", "rakhna", "rakho", "tarikh", "samay",
+            "baje", "kaun", "kahan", "kyun", "hota", "hua"
+        )
+        return if (hindiMarkers.any { marker -> Regex("\\b$marker\\b").containsMatchIn(lower) }) {
             AssistantLanguage.HINDI
         } else {
             AssistantLanguage.AUTO
@@ -206,17 +231,28 @@ class UnderstandingEngine {
         val lower = text.lowercase(Locale.ROOT)
         return when {
             lower.contains("stressed") || lower.contains("tension") || lower.contains("worried") ||
-                lower.contains("pareshan") || text.contains("परेशान") || text.contains("टेंशन") ->
+                lower.contains("pareshan") || lower.contains("anxious") ||
+                text.contains("परेशान") || text.contains("टेंशन") ->
                 DetectedUserEmotion.STRESSED_ANXIOUS
             lower.contains("tired") || lower.contains("sleepy") || lower.contains("thak") ||
-                lower.contains("sad") || lower.contains("udaas") || text.contains("थक") || text.contains("उदास") ->
+                lower.contains("sad") || lower.contains("udaas") || lower.contains("alone") ||
+                text.contains("थक") || text.contains("उदास") ->
                 DetectedUserEmotion.TIRED_LOW
+            lower.contains("thank") || lower.contains("shukriya") || lower.contains("grateful") ||
+                text.contains("धन्यवाद") || text.contains("शुक्रिया") ->
+                DetectedUserEmotion.GRATEFUL
+            lower.contains("confused") || lower.contains("samajh nahi") || lower.contains("samajh nhi") ||
+                lower.contains("stuck") || text.contains("समझ नहीं") ->
+                DetectedUserEmotion.CONFUSED
             lower.contains("happy") || lower.contains("awesome") || lower.contains("great") ||
-                lower.contains("love") || lower.contains("khush") || text.contains("खुश") ->
+                lower.contains("excited") || lower.contains("love") || lower.contains("khush") ||
+                text.contains("खुश") ->
                 DetectedUserEmotion.WARM_POSITIVE
-            lower.contains("haha") || lower.contains("joke") || lower.contains("funny") || lower.contains("mazaak") ->
+            lower.contains("haha") || lower.contains("joke") || lower.contains("funny") ||
+                lower.contains("mazaak") ->
                 DetectedUserEmotion.PLAYFUL
-            lower.contains("study") || lower.contains("work") || lower.contains("meeting") || lower.contains("plan") ->
+            lower.contains("study") || lower.contains("work") || lower.contains("meeting") ||
+                lower.contains("plan") || lower.contains("code") || lower.contains("exam") ->
                 DetectedUserEmotion.FOCUSED
             else -> DetectedUserEmotion.NEUTRAL
         }
@@ -239,13 +275,27 @@ class UnderstandingEngine {
     }
 
     private fun extractExplicitMemory(text: String): Pair<MemoryCategory, String>? {
-        val enMatch = Regex("(?i)^\\s*(?:please\\s+)?remember\\s+(?:that\\s+)?(.+)").matchEntire(text)
-        val hiMatch = Regex("^\\s*(?:कृपया\\s+)?याद\\s+रख(?:ो|ना|िए)\\s*(?:कि\\s+)?(.+)").matchEntire(text)
-        val rawFact = enMatch?.groupValues?.getOrNull(1) ?: hiMatch?.groupValues?.getOrNull(1) ?: return null
-        val fact = rawFact.trim()
+        val enMatch = Regex(
+            "(?i)^\\s*(?:please\\s+|radha[,.]?\\s+)?(?:remember|save\\s+(?:this|that|in\\s+memory)|note\\s+(?:this|that|down))\\s*(?:that|:)?\\s*(.+)"
+        ).matchEntire(text)
+        val hinglishMatch = Regex(
+            "(?i)^\\s*(?:please\\s+|radha[,.]?\\s+)?(?:(?:ye|yeh|ise|isko)\\s+)?(?:yaad|yad)\\s+rakh(?:o|na|iye)\\s*(?:ki|:)?\\s*(.+)"
+        ).matchEntire(text)
+        val hinglishSaveMatch = Regex(
+            "(?i)^\\s*(?:please\\s+|radha[,.]?\\s+)?(?:(?:ye|yeh|ise|isko)\\s+)?(?:save|note)\\s+kar\\s*(?:lo|lena|do)\\s*(?:ki|:)?\\s*(.+)"
+        ).matchEntire(text)
+        val hiMatch = Regex(
+            "^\\s*(?:कृपया\\s+|राधा[,.]?\\s+)?(?:यह\\s+|इसे\\s+)?याद\\s+रख(?:ो|ना|िए)\\s*(?:कि|:)?\\s*(.+)"
+        ).matchEntire(text)
+        val rawFact = enMatch?.groupValues?.getOrNull(1)
+            ?: hinglishMatch?.groupValues?.getOrNull(1)
+            ?: hinglishSaveMatch?.groupValues?.getOrNull(1)
+            ?: hiMatch?.groupValues?.getOrNull(1)
+            ?: return null
+        val fact = rawFact.trim(' ', '.', '!', '।', ',')
         if (fact.length < 3) return null
         val category = when {
-            fact.contains("like", true) || fact.contains("prefer", true) || fact.contains("पसंद") ->
+            fact.contains("like", true) || fact.contains("prefer", true) || fact.contains("pasand", true) || fact.contains("पसंद") ->
                 MemoryCategory.PREFERENCE
             fact.contains("phone", true) || fact.contains("number", true) || fact.contains("नंबर") ->
                 MemoryCategory.CONTACT

@@ -20,8 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.PhoneInTalk
-import androidx.compose.material.icons.filled.Summarize
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -31,14 +29,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,15 +40,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.CallSummary
 import com.example.data.ChatSessionSummary
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElevatedNavy
-import com.example.ui.theme.EmeraldPulse
 import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.LuminousViolet
 import com.example.ui.theme.MidnightNavy
 import com.example.ui.theme.SoftSlate
 import com.example.ui.theme.SpaceBlack
@@ -69,17 +59,13 @@ import java.util.Locale
 @Composable
 fun HistoryBottomSheet(
     sessions: List<ChatSessionSummary>,
-    callSummaries: List<CallSummary> = emptyList(),
     activeSessionId: Long?,
-    initialTab: Int = 0,
     onSelectSession: (Long) -> Unit,
     onDeleteSession: (Long) -> Unit,
-    onDeleteCallSummary: (Long) -> Unit = {},
     onNewChat: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -99,11 +85,7 @@ fun HistoryBottomSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (selectedTab == 0) {
-                        stringResource(R.string.history_title)
-                    } else {
-                        stringResource(R.string.call_summary_title)
-                    },
+                    text = stringResource(R.string.history_title),
                     style = MaterialTheme.typography.titleLarge,
                     color = StarlightWhite
                 )
@@ -134,59 +116,9 @@ fun HistoryBottomSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Segmented Tabs: Chats vs Call Summaries
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    "Chats (${sessions.size})" to "history_tab_chats",
-                    "Call Summaries (${callSummaries.size})" to "history_tab_calls"
-                ).forEachIndexed { idx, (label, tag) ->
-                    val isTabSelected = selectedTab == idx
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isTabSelected) ElectricCyan.copy(alpha = 0.18f) else MidnightNavy,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isTabSelected) ElectricCyan else GlassBorder.copy(alpha = 0.35f)
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(CircleShape)
-                            .testTag(tag)
-                            .clickable { selectedTab = idx }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = if (idx == 0) Icons.Filled.ChatBubbleOutline else Icons.Filled.Summarize,
-                                contentDescription = null,
-                                tint = if (isTabSelected) ElectricCyan else SoftSlate,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (isTabSelected) ElectricCyan else SoftSlate,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
             Spacer(modifier = Modifier.height(14.dp))
 
-            if (selectedTab == 0) {
-                if (sessions.isEmpty()) {
+            if (sessions.isEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -306,136 +238,6 @@ fun HistoryBottomSheet(
                         }
                     }
                 }
-            } else {
-                if (callSummaries.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PhoneInTalk,
-                            contentDescription = null,
-                            tint = EmeraldPulse.copy(alpha = 0.6f),
-                            modifier = Modifier.size(44.dp)
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = stringResource(R.string.call_summary_empty_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = StarlightWhite
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = stringResource(R.string.call_summary_empty_subtitle),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = SoftSlate
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        items(callSummaries, key = { it.id }) { summary ->
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MidnightNavy,
-                                border = BorderStroke(1.dp, EmeraldPulse.copy(alpha = 0.4f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("call_summary_card_${summary.id}")
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = summary.callerLabel,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = StarlightWhite
-                                            )
-                                            Text(
-                                                text = "${formatSessionTime(summary.timestamp)} • ${summary.durationSeconds}s",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = SoftSlate
-                                            )
-                                        }
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = LuminousViolet.copy(alpha = 0.2f)
-                                        ) {
-                                            Text(
-                                                text = summary.outcome,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = ElectricCyan,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Text(
-                                        text = "Purpose: ${summary.purpose}",
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontFamily = fontFamilyForText(summary.purpose)
-                                        ),
-                                        color = EmeraldPulse
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = summary.summaryText,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontFamily = fontFamilyForText(summary.summaryText)
-                                        ),
-                                        color = StarlightWhite
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = "Follow-up: ${summary.followUpAction}",
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontFamily = fontFamilyForText(summary.followUpAction)
-                                        ),
-                                        color = SoftSlate
-                                    )
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (summary.sessionId != null) {
-                                            TextButton(
-                                                onClick = {
-                                                    onSelectSession(summary.sessionId)
-                                                    onDismiss()
-                                                }
-                                            ) {
-                                                Text("Open Transcript", color = ElectricCyan)
-                                            }
-                                        }
-                                        IconButton(
-                                            onClick = { onDeleteCallSummary(summary.id) },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.DeleteOutline,
-                                                contentDescription = "Delete summary",
-                                                tint = CoralError.copy(alpha = 0.85f)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }

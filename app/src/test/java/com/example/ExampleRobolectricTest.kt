@@ -20,6 +20,5 @@ class ExampleRobolectricTest {
         assertEquals("RADHA AI", context.getString(R.string.brand_header_title))
         assertEquals("Ashish's Personal AI Assistant", context.getString(R.string.brand_subtitle))
         assertEquals(RadhaDefaults.GREETING_HI, context.getString(R.string.radha_greeting))
-        assertEquals(RadhaDefaults.DEFAULT_CALL_GREETING, context.getString(R.string.default_call_greeting))
     }
 }

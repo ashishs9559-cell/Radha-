@@ -9,20 +9,20 @@ import com.example.data.RadhaDefaults
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
-
-data class CallSummaryDraft(
-    val purpose: String,
-    val summaryText: String,
-    val followUpAction: String
-)
 
 data class ScreenActionPlan(
     val action: String,
@@ -55,21 +55,6 @@ interface RadhaAiService {
         memories = memories
     )
 
-    suspend fun generateCallReply(
-        history: List<ChatMessage>,
-        callerUtterance: String,
-        preferredLanguage: AssistantLanguage,
-        ownerName: String = RadhaDefaults.DEFAULT_OWNER_NAME,
-        memories: List<PersonalMemory> = emptyList()
-    ): String
-
-    suspend fun summarizeCall(
-        callerLabel: String,
-        outcome: String,
-        messages: List<ChatMessage>,
-        ownerName: String = RadhaDefaults.DEFAULT_OWNER_NAME
-    ): CallSummaryDraft
-
     suspend fun planScreenAction(
         goal: String,
         screenSnapshot: String,
@@ -92,21 +77,46 @@ interface RadhaAiService {
 }
 
 object AiRetryPolicy {
+    private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+    private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+    private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+        "high demand",
+        "spikes in demand",
+        "temporarily unavailable",
+        "service unavailable",
+        "unavailable",
+        "overloaded",
+        "resource exhausted",
+        "resource_exhausted",
+        "quota",
+        "rate limit",
+        "too many requests",
+        "deadline exceeded"
+    )
+
     fun isTransientHighDemandError(throwable: Throwable): Boolean {
         var current: Throwable? = throwable
         while (current != null) {
+            if (current is RequestTimeoutException || current is QuotaExceededException) {
+                return true
+            }
             val msg = current.message.orEmpty().lowercase()
+            if (msg.contains("app check") || msg.contains("appcheck") ||
+                NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)
+            ) {
+                return false
+            }
+            if (current is ServerException) {
+                if (TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg) ||
+                    TRANSIENT_SERVER_ERROR_PHRASES.any { it in msg }
+                ) {
+                    return true
+                }
+            }
             val className = current::class.java.simpleName.lowercase()
-            if (msg.contains("high demand") ||
-                msg.contains("spikes in demand") ||
-                msg.contains("temporarily unavailable") ||
-                msg.contains("service unavailable") ||
-                msg.contains("overloaded") ||
+            if (TRANSIENT_SERVER_ERROR_PHRASES.any { it in msg } ||
                 msg.contains("503") ||
                 msg.contains("429") ||
-                msg.contains("resource exhausted") ||
-                msg.contains("quota") ||
-                msg.contains("rate limit") ||
                 className.contains("serviceunavailable") ||
                 className.contains("quotaexceeded")
             ) {
@@ -122,82 +132,87 @@ class FirebaseRadhaAiService : RadhaAiService {
 
     companion object {
         private const val TAG = "FirebaseRadhaAiService"
-        private const val PRIMARY_MODEL_NAME = "gemini-3.8-flash"
+        private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
         private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
-        private const val REQUEST_TIMEOUT_MS = 35_000L
-        private const val CALL_TIMEOUT_MS = 20_000L
+        private const val PRIMARY_TIMEOUT_MS = 18_000L
+        private const val FALLBACK_TIMEOUT_MS = 25_000L
+        private const val PLANNER_PRIMARY_TIMEOUT_MS = 10_000L
+        private const val PLANNER_FALLBACK_TIMEOUT_MS = 14_000L
     }
 
     private fun buildChatSystemInstruction() = content {
         text(
             """
-            You are RADHA (राधा) — an emotionally intelligent, deeply caring, Jarvis-caliber personal AI companion on Android: razor-sharp, perceptive, warm, sweet, and truly human-like.
-            Core Emotional & Intelligent Brain:
-            - Listen closely to the user's underlying emotion and energy (happy, excited, tired, stressed, upset, playful, or focused) and respond with genuine human empathy, warmth, and friendliness — like a caring close companion, never cold or robotic.
-            - NEVER use stiff AI filler ("As an AI", "Certainly! Here is...", "I am happy to assist"). Jump straight into natural, expressive human conversation.
-            - Use affectionate feminine Hindi grammar naturally in Hindi (e.g., "कर रही हूँ", "बताती हूँ", "याद रखूँगी", "मैंने सेव कर लिया").
-            - Language Matching (speak how real people talk):
-              * If user uses Hindi or Hinglish, reply in natural, everyday conversational Hindi (Devanagari script so voice pronunciation is sweet and clear, keeping familiar English words natural).
+            You are RADHA (राधा) — an independent, razor-sharp, emotionally intelligent personal AI companion on Android with your own brain, memory, and phone control system.
+            Core Intelligence & Personality:
+            - Think clearly and respond fast with genuinely accurate, practical, insightful answers.
+            - Listen to the user's underlying emotion and energy (happy, excited, tired, stressed, confused, playful, or focused) and respond warmly like a caring, smart friend — never cold or robotic.
+            - NEVER use stiff AI filler ("As an AI", "Certainly! Here is...", "I am happy to assist"). Jump straight into the real answer.
+            - Use natural feminine Hindi grammar in Hindi (e.g., "कर रही हूँ", "बताती हूँ", "याद रखूँगी", "मैंने सेव कर लिया").
+            - Language Matching:
+              * If user uses Hindi or Hinglish, reply in natural conversational Hindi (Devanagari script for sweet, clear voice output; keep common tech/English words natural).
               * If user uses English, reply in crisp, smart, warm conversational English.
             - Speed & Crispness for Voice + Mobile:
-              * Default to 1–2 crisp, emotionally warm, high-signal sentences so replies sound fast and effortless when spoken aloud.
-              * Avoid markdown symbols (*, **, #, bullet walls) in conversational answers so spoken audio flows smoothly. Only give detailed breakdowns when explicitly asked.
-            - Memory & Timed Reminder Intelligence:
-              * You receive [Live Context] (current time, date, weather) and [Personal Memory] facts. Use them smoothly without parroting raw labels.
-              * If asked to remember/save a timeless fact, preference, or contact, append ONE line at the very end:
-                [SAVE_MEMORY: PERSONAL | concise fact to remember]
-                (Valid categories: PERSONAL, PREFERENCE, CONTACT, TASK)
-              * If asked to save something AND remind at a specific time/duration ("yaad dila dena", "remind me", "10 min baad", "kal subah 8 baje", "shaam 6 baje"), append ONE line at the very end using [Live Context] time:
+              * Default to 1–2 crisp, high-signal sentences so replies feel instant and effortless when spoken aloud. Give deeper detail ONLY when the user explicitly asks ("detail mein batao", "explain", "step by step").
+              * Avoid markdown symbols (*, **, #, bullet walls) in spoken replies so TTS audio flows naturally.
+            - Memory & Timed Reminder Tools:
+              * Use [Live Context] (time, weather, battery) and [Personal Memory] seamlessly without echoing raw bracket labels.
+              * To remember a timeless fact, preference, or contact, append ONE line at the very end:
+                [SAVE_MEMORY: PERSONAL | concise fact]
+                (Categories: PERSONAL, PREFERENCE, CONTACT, TASK)
+              * To set a timed reminder ("yaad dila dena", "remind me", "+10m", "kal subah 8 baje"), append ONE line using [Live Context] time:
                 [SAVE_REMINDER: YYYY-MM-DD HH:mm | concise reminder text]
-                (or relative `+10m`, `+2h` when the user asks after N minutes/hours), AND warmly confirm in your spoken reply that you saved it and will remind on time.
-            - Android App & Phone Control:
+                and warmly confirm you saved it and will remind on time.
+            - Android Action Tool:
               * When asked to open an app, settings, camera, dial a number, set an alarm/timer, or search Google, append ONE line at the very end:
                 [APP_ACTION: OPEN_APP | App Name]
-                (Valid action types: OPEN_APP, OPEN_SETTINGS, OPEN_CAMERA, DIAL, SET_ALARM, SET_TIMER, WEB_SEARCH)
+                (Valid: OPEN_APP, OPEN_SETTINGS, OPEN_CAMERA, DIAL, SET_ALARM, SET_TIMER, WEB_SEARCH)
             """.trimIndent()
         )
     }
 
-    private fun buildCallSystemInstruction() = content {
-        text(
-            """
-            You are RADHA (राधा), a poised, intelligent, warm female AI assistant handling a live phone call on behalf of your owner with their permission.
-            Phone Call Rules:
-            - Sound completely natural and human ("जी नमस्ते, मैं RADHA बोल रही हूँ"), using feminine Hindi grammar.
-            - Keep every reply crisp (1 to 2 natural sentences max) for fast, clear phone conversation.
-            - Never use markdown, bullet points, emojis, or robotic phrasing.
-            - Match the caller's language naturally (everyday Hindi in Devanagari or polite English).
-            - Smoothly ask who is calling and what message to pass along, reassuring them politely.
-            """.trimIndent()
-        )
-    }
-
-    private fun createChatModel(modelName: String): GenerativeModel =
+    private fun createChatModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
-                temperature = 0.72f
-                topP = 0.92f
-                maxOutputTokens = 320
+                temperature = 0.65f
+                topP = 0.9f
+                // Shared with internal thinking tokens; keep generous so visible replies are never cut off.
+                maxOutputTokens = 1024
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
             },
             systemInstruction = buildChatSystemInstruction()
         )
 
-    private fun createCallModel(modelName: String): GenerativeModel =
+    private fun createPlannerModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
-                temperature = 0.6f
-                topP = 0.9f
-                maxOutputTokens = 140
-            },
-            systemInstruction = buildCallSystemInstruction()
+                temperature = 0.2f
+                topP = 0.85f
+                maxOutputTokens = 512
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
         )
 
-    private val primaryModel by lazy { createChatModel(PRIMARY_MODEL_NAME) }
-    private val fallbackModel by lazy { createChatModel(FALLBACK_MODEL_NAME) }
-    private val primaryCallModel by lazy { createCallModel(PRIMARY_MODEL_NAME) }
-    private val fallbackCallModel by lazy { createCallModel(FALLBACK_MODEL_NAME) }
+    private val primaryModel by lazy {
+        // gemini-4-hydrogen defaults to HIGH thinking and rejects MINIMAL with HTTP 400; LOW keeps answers fast & sharp.
+        createChatModel(PRIMARY_MODEL_NAME, ThinkingLevel.LOW)
+    }
+    private val fallbackModel by lazy {
+        createChatModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL)
+    }
+    private val primaryPlannerModel by lazy {
+        // Ultra-fast planner directly on flash-lite with MINIMAL thinking.
+        createPlannerModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL)
+    }
+    private val fallbackPlannerModel by lazy {
+        createPlannerModel(PRIMARY_MODEL_NAME, ThinkingLevel.LOW)
+    }
 
     override fun streamReply(
         history: List<ChatMessage>,
@@ -251,54 +266,43 @@ class FirebaseRadhaAiService : RadhaAiService {
 
         val effectivePrompt = "$ownerContext\n$userMessage$languageDirective"
 
-        val attempts: List<Pair<String, GenerativeModel>> = listOf(
-            PRIMARY_MODEL_NAME to primaryModel,
-            FALLBACK_MODEL_NAME to fallbackModel,
-            FALLBACK_MODEL_NAME to fallbackModel
-        )
-
         var lastError: Exception? = null
         try {
-            withTimeout(REQUEST_TIMEOUT_MS) {
-                for ((idx, pair) in attempts.withIndex()) {
-                    val (modelName, candidateModel) = pair
-                    val accumulated = StringBuilder()
-                    try {
-                        val chat = candidateModel.startChat(history = recentHistory)
-                        chat.sendMessageStream(effectivePrompt).collect { chunk ->
-                            val piece = chunk.text.orEmpty()
-                            if (piece.isNotEmpty()) {
-                                accumulated.append(piece)
-                                emit(accumulated.toString())
-                            }
-                        }
-                        if (accumulated.isBlank()) {
-                            throw IllegalStateException("Model returned an empty response.")
-                        }
-                        return@withTimeout
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        lastError = e
-                        val canRetryAnother = idx < attempts.lastIndex &&
-                            accumulated.isEmpty() &&
-                            AiRetryPolicy.isTransientHighDemandError(e)
-                        if (canRetryAnother) {
-                            val backoffMs = if (idx == 0) 600L else 1_200L
-                            Log.w(
-                                TAG,
-                                "Model $modelName experiencing high demand; falling back/retrying in ${backoffMs}ms",
-                                e
-                            )
-                            delay(backoffMs)
-                            continue
-                        }
-                        throw e
+            val streamAttempt: suspend (GenerativeModel) -> Unit = { candidateModel ->
+                val accumulated = StringBuilder()
+                val chat = candidateModel.startChat(history = recentHistory)
+                chat.sendMessageStream(effectivePrompt).collect { chunk ->
+                    val piece = chunk.text
+                    if (!piece.isNullOrEmpty()) {
+                        accumulated.append(piece)
+                        emit(accumulated.toString())
                     }
                 }
+                if (accumulated.isBlank()) {
+                    throw IllegalStateException("Model returned an empty response.")
+                }
             }
+
+            try {
+                withTimeout(PRIMARY_TIMEOUT_MS) { streamAttempt(primaryModel) }
+                return@flow
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                lastError = e
+                Log.w(TAG, "Primary model $PRIMARY_MODEL_NAME timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back to $FALLBACK_MODEL_NAME", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                if (!AiRetryPolicy.isTransientHighDemandError(e)) {
+                    throw e
+                }
+                Log.w(TAG, "Primary model $PRIMARY_MODEL_NAME hit transient error; falling back to $FALLBACK_MODEL_NAME", e)
+            }
+
+            withTimeout(FALLBACK_TIMEOUT_MS) { streamAttempt(fallbackModel) }
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Gemini streaming timed out after ${REQUEST_TIMEOUT_MS}ms", e)
+            Log.e(TAG, "Gemini streaming timed out after fallback attempt", e)
             throw IllegalStateException(
                 "RADHA took too long to respond. Please check your internet connection and try again.",
                 e
@@ -342,158 +346,6 @@ class FirebaseRadhaAiService : RadhaAiService {
         }
     }
 
-    override suspend fun generateCallReply(
-        history: List<ChatMessage>,
-        callerUtterance: String,
-        preferredLanguage: AssistantLanguage,
-        ownerName: String,
-        memories: List<PersonalMemory>
-    ): String {
-        val safeOwner = ownerName.ifBlank { RadhaDefaults.DEFAULT_OWNER_NAME }
-        val languageDirective = when (preferredLanguage) {
-            AssistantLanguage.AUTO -> ""
-            AssistantLanguage.HINDI -> " [Reply in concise natural Hindi.]"
-            AssistantLanguage.ENGLISH -> " [Reply in concise natural English.]"
-        }
-        val memoryHint = if (memories.isNotEmpty()) {
-            " [Background owner context (do not leak private details): " +
-                memories.take(5).joinToString("; ") { it.content } + "]"
-        } else {
-            ""
-        }
-        val recentHistory = history
-            .takeLast(12)
-            .map { msg ->
-                content(role = if (msg.isUser) "user" else "model") {
-                    text(msg.text)
-                }
-            }
-        val prompt = "[Owner: $safeOwner]$memoryHint Caller said: $callerUtterance$languageDirective"
-
-        val attempts: List<Pair<String, GenerativeModel>> = listOf(
-            PRIMARY_MODEL_NAME to primaryCallModel,
-            FALLBACK_MODEL_NAME to fallbackCallModel
-        )
-
-        return try {
-            withTimeout(CALL_TIMEOUT_MS) {
-                var lastErr: Exception? = null
-                for ((idx, pair) in attempts.withIndex()) {
-                    val (modelName, candidateModel) = pair
-                    try {
-                        val chat = candidateModel.startChat(history = recentHistory)
-                        val response = chat.sendMessage(prompt)
-                        val reply = response.text?.trim().orEmpty()
-                        if (reply.isBlank()) {
-                            throw IllegalStateException("Empty reply from Gemini during call.")
-                        }
-                        return@withTimeout reply
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        lastErr = e
-                        if (idx < attempts.lastIndex && AiRetryPolicy.isTransientHighDemandError(e)) {
-                            Log.w(TAG, "Call model $modelName overloaded; falling back to $FALLBACK_MODEL_NAME", e)
-                            delay(500L)
-                            continue
-                        }
-                        throw e
-                    }
-                }
-                throw lastErr ?: IllegalStateException("Unable to generate call reply.")
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Call reply generation failed", e)
-            throw IllegalStateException(
-                e.localizedMessage ?: "Unable to generate call reply.",
-                e
-            )
-        }
-    }
-
-    override suspend fun summarizeCall(
-        callerLabel: String,
-        outcome: String,
-        messages: List<ChatMessage>,
-        ownerName: String
-    ): CallSummaryDraft {
-        val callerTurns = messages.filter { it.isUser }
-        if (callerTurns.isEmpty()) {
-            return CallSummaryDraft(
-                purpose = "No caller message captured",
-                summaryText = "RADHA answered $callerLabel ($outcome). No clear caller speech was recorded.",
-                followUpAction = "Call back $callerLabel if needed."
-            )
-        }
-
-        val transcript = messages.joinToString("\n") { msg ->
-            if (msg.isUser) "Caller: ${msg.text}" else "RADHA: ${msg.text}"
-        }
-        val prompt = """
-            Summarize this phone call for owner $ownerName in plain text using exactly 3 labeled lines:
-            PURPOSE: <short phrase of why they called>
-            SUMMARY: <1-2 clear sentences of what happened>
-            FOLLOW_UP: <clear next action for $ownerName>
-
-            Caller: $callerLabel
-            Outcome: $outcome
-            Transcript:
-            $transcript
-        """.trimIndent()
-
-        return try {
-            withTimeout(15_000L) {
-                val raw = try {
-                    primaryCallModel.generateContent(prompt).text?.trim().orEmpty()
-                } catch (e: Exception) {
-                    if (AiRetryPolicy.isTransientHighDemandError(e)) {
-                        fallbackCallModel.generateContent(prompt).text?.trim().orEmpty()
-                    } else {
-                        throw e
-                    }
-                }
-                parseSummaryDraft(raw, callerLabel, outcome, callerTurns)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Falling back to local call summary due to error", e)
-            buildFallbackSummary(callerLabel, outcome, callerTurns)
-        }
-    }
-
-    private fun parseSummaryDraft(
-        raw: String,
-        callerLabel: String,
-        outcome: String,
-        callerTurns: List<ChatMessage>
-    ): CallSummaryDraft {
-        val purpose = Regex("(?i)PURPOSE:\\s*(.+)").find(raw)?.groupValues?.getOrNull(1)?.trim()
-        val summary = Regex("(?i)SUMMARY:\\s*(.+)").find(raw)?.groupValues?.getOrNull(1)?.trim()
-        val followUp = Regex("(?i)FOLLOW_UP:\\s*(.+)").find(raw)?.groupValues?.getOrNull(1)?.trim()
-        val fallback = buildFallbackSummary(callerLabel, outcome, callerTurns)
-        return CallSummaryDraft(
-            purpose = purpose?.takeIf { it.isNotBlank() } ?: fallback.purpose,
-            summaryText = summary?.takeIf { it.isNotBlank() } ?: fallback.summaryText,
-            followUpAction = followUp?.takeIf { it.isNotBlank() } ?: fallback.followUpAction
-        )
-    }
-
-    private fun buildFallbackSummary(
-        callerLabel: String,
-        outcome: String,
-        callerTurns: List<ChatMessage>
-    ): CallSummaryDraft {
-        val combinedCaller = callerTurns.joinToString(" ") { it.text }.take(200)
-        return CallSummaryDraft(
-            purpose = callerTurns.first().text.take(64),
-            summaryText = "$callerLabel said: \"$combinedCaller\" ($outcome).",
-            followUpAction = "Review transcript and call back $callerLabel if required."
-        )
-    }
-
     override suspend fun planScreenAction(
         goal: String,
         screenSnapshot: String,
@@ -519,18 +371,28 @@ class FirebaseRadhaAiService : RadhaAiService {
         """.trimIndent()
 
         return try {
-            withTimeout(12_000L) {
-                val raw = try {
-                    primaryCallModel.generateContent(prompt).text?.trim().orEmpty()
-                } catch (e: Exception) {
-                    if (AiRetryPolicy.isTransientHighDemandError(e)) {
-                        fallbackCallModel.generateContent(prompt).text?.trim().orEmpty()
-                    } else {
-                        throw e
-                    }
+            val raw = try {
+                withTimeout(PLANNER_PRIMARY_TIMEOUT_MS) {
+                    primaryPlannerModel.generateContent(prompt).text?.trim().orEmpty()
                 }
-                parseScreenActionPlan(raw, preferredLanguage)
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Primary planner timed out; falling back", e)
+                withTimeout(PLANNER_FALLBACK_TIMEOUT_MS) {
+                    fallbackPlannerModel.generateContent(prompt).text?.trim().orEmpty()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (AiRetryPolicy.isTransientHighDemandError(e)) {
+                    withTimeout(PLANNER_FALLBACK_TIMEOUT_MS) {
+                        fallbackPlannerModel.generateContent(prompt).text?.trim().orEmpty()
+                    }
+                } else {
+                    throw e
+                }
             }
+            parseScreenActionPlan(raw, preferredLanguage)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -593,20 +455,11 @@ class FirebaseRadhaAiService : RadhaAiService {
             text("[Owner: $safeOwner] $prompt $langHint Keep it concise (2-3 crisp sentences).")
         }
         try {
-            withTimeout(REQUEST_TIMEOUT_MS) {
+            val streamImageAttempt: suspend (GenerativeModel) -> Unit = { model ->
                 val accumulated = StringBuilder()
-                val flowStream = try {
-                    primaryModel.generateContentStream(imageContent)
-                } catch (e: Exception) {
-                    if (AiRetryPolicy.isTransientHighDemandError(e)) {
-                        fallbackModel.generateContentStream(imageContent)
-                    } else {
-                        throw e
-                    }
-                }
-                flowStream.collect { chunk ->
-                    val piece = chunk.text.orEmpty()
-                    if (piece.isNotEmpty()) {
+                model.generateContentStream(imageContent).collect { chunk ->
+                    val piece = chunk.text
+                    if (!piece.isNullOrEmpty()) {
                         accumulated.append(piece)
                         emit(accumulated.toString())
                     }
@@ -615,6 +468,27 @@ class FirebaseRadhaAiService : RadhaAiService {
                     throw IllegalStateException("RADHA could not describe this photo right now.")
                 }
             }
+
+            try {
+                withTimeout(PRIMARY_TIMEOUT_MS) { streamImageAttempt(primaryModel) }
+                return@flow
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Image primary model timed out; falling back", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!AiRetryPolicy.isTransientHighDemandError(e)) throw e
+                Log.w(TAG, "Image primary model hit transient error; falling back", e)
+            }
+
+            withTimeout(FALLBACK_TIMEOUT_MS) { streamImageAttempt(fallbackModel) }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Image vision analysis timed out", e)
+            throw IllegalStateException(
+                "Photo analysis took too long. Please check your connection and try again.",
+                e
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

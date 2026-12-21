@@ -72,15 +72,15 @@ fun SettingsBottomSheet(
     settings: UserSettings,
     activeVoiceLabel: String? = null,
     isWakeWordListening: Boolean = false,
-    hasOverlayPermission: Boolean = false,
     isIgnoringBatteryOptimizations: Boolean = false,
     isAccessibilityEnabled: Boolean = false,
+    isDefaultLauncher: Boolean = false,
     onOwnerNameSave: (String) -> Unit,
     onWakeWordToggle: (Boolean) -> Unit,
-    onOpenOverlaySettings: () -> Unit = {},
     onOpenBatterySettings: () -> Unit = {},
     onOpenAccessibilitySettings: () -> Unit = {},
     onOpenAppInfoSettings: () -> Unit = {},
+    onRequestDefaultLauncher: () -> Unit = {},
     onLanguageChange: (AssistantLanguage) -> Unit,
     onHumanAiVoiceChange: (Boolean) -> Unit = {},
     onVoicePersonaChange: (VoicePersona) -> Unit = {},
@@ -256,52 +256,6 @@ fun SettingsBottomSheet(
                     HorizontalDivider(color = GlassBorder.copy(alpha = 0.15f))
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Home Screen Floating Overlay Permission Row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.overlay_permission_title),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = StarlightWhite
-                            )
-                            Text(
-                                text = if (hasOverlayPermission) {
-                                    stringResource(R.string.overlay_permission_granted)
-                                } else {
-                                    stringResource(R.string.overlay_permission_needed)
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (hasOverlayPermission) EmeraldPulse else CoralError
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        OutlinedButton(
-                            onClick = onOpenOverlaySettings,
-                            shape = CircleShape,
-                            border = BorderStroke(
-                                1.dp,
-                                if (hasOverlayPermission) ElectricCyan.copy(alpha = 0.55f) else CoralError.copy(alpha = 0.7f)
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = if (hasOverlayPermission) ElectricCyan else StarlightWhite
-                            ),
-                            modifier = Modifier.testTag("settings_overlay_permission_button")
-                        ) {
-                            Text(
-                                text = if (hasOverlayPermission) "Manage" else stringResource(R.string.overlay_grant_button),
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    HorizontalDivider(color = GlassBorder.copy(alpha = 0.15f))
-                    Spacer(modifier = Modifier.height(12.dp))
-
                     // Battery Optimization Guidance Row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -404,6 +358,56 @@ fun SettingsBottomSheet(
                                 text = stringResource(R.string.screen_control_restricted_hint),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SoftSlate
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = GlassBorder.copy(alpha = 0.15f))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Default Home Launcher Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_launcher_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = StarlightWhite
+                            )
+                            Text(
+                                text = if (isDefaultLauncher) {
+                                    stringResource(R.string.settings_launcher_active)
+                                } else {
+                                    stringResource(R.string.settings_launcher_inactive)
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isDefaultLauncher) EmeraldPulse else ElectricCyan
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        OutlinedButton(
+                            onClick = onRequestDefaultLauncher,
+                            shape = CircleShape,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isDefaultLauncher) EmeraldPulse.copy(alpha = 0.6f) else ElectricCyan.copy(alpha = 0.6f)
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = if (isDefaultLauncher) EmeraldPulse else ElectricCyan
+                            ),
+                            modifier = Modifier.testTag("settings_default_launcher_button")
+                        ) {
+                            Text(
+                                text = if (isDefaultLauncher) {
+                                    stringResource(R.string.settings_launcher_manage_button)
+                                } else {
+                                    stringResource(R.string.settings_launcher_set_button)
+                                },
+                                style = MaterialTheme.typography.labelMedium
                             )
                         }
                     }

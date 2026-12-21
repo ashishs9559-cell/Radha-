@@ -63,7 +63,6 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.SentimentSatisfiedAlt
 import androidx.compose.material.icons.filled.Settings
@@ -123,7 +122,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.AiMoodTone
-import com.example.data.LiveCallState
 import com.example.data.OrbState
 import com.example.data.PersonalMemory
 import com.example.data.UserMood
@@ -170,7 +168,6 @@ enum class RadhaNavTab {
 
 @Composable
 fun RadhaNeonHomeHeader(
-    callAssistantActive: Boolean,
     onMenuClick: () -> Unit,
     onAvatarBadgeClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -260,47 +257,35 @@ fun RadhaNeonHomeHeader(
             }
         }
 
-        // Top-right Circular 3D Avatar Badge (triggers Call Assistant / Settings quick preview)
-        Box(contentAlignment = Alignment.TopEnd) {
-            Box(
-                contentAlignment = Alignment.Center,
+        // Top-right Circular 3D Avatar Badge (opens 3D hologram closeup preview)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .size(46.dp)
+                .clip(CircleShape)
+                .border(
+                    width = 1.8.dp,
+                    brush = Brush.sweepGradient(
+                        listOf(ElectricCyan, ElectricBlue, MagentaGlow, ElectricCyan)
+                    ),
+                    shape = CircleShape
+                )
+                .padding(2.dp)
+                .clip(CircleShape)
+                .testTag("header_avatar_badge")
+                .clickable(role = Role.Button, onClick = onAvatarBadgeClick)
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.img_radha_fullbody),
+                contentDescription = stringResource(R.string.cd_avatar_badge),
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
                 modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .border(
-                        width = 1.8.dp,
-                        brush = Brush.sweepGradient(
-                            listOf(ElectricCyan, ElectricBlue, MagentaGlow, ElectricCyan)
-                        ),
-                        shape = CircleShape
-                    )
-                    .padding(2.dp)
-                    .clip(CircleShape)
-                    .testTag("call_assistant_button")
-                    .clickable(role = Role.Button, onClick = onAvatarBadgeClick)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_radha_fullbody),
-                    contentDescription = stringResource(R.string.cd_call_assistant_button),
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MidnightNavy)
-                        .scale(1.18f)
-                )
-            }
-            if (callAssistantActive) {
-                Box(
-                    modifier = Modifier
-                        .padding(top = 2.dp, end = 2.dp)
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(EmeraldPulse)
-                        .border(1.5.dp, SpaceBlack, CircleShape)
-                )
-            }
+                    .fillMaxSize()
+                    .background(MidnightNavy)
+                    .scale(1.18f)
+            )
         }
     }
 }
@@ -319,9 +304,7 @@ fun GreetingAndReadyRow(
     wakeWordEnabled: Boolean,
     isWakeWordListening: Boolean,
     onReadyPillClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    callSummaryCount: Int = 0,
-    onOpenCallSummaries: () -> Unit = {}
+    modifier: Modifier = Modifier
 ) {
     val cleanOwner = ownerName.trim().ifBlank { "Ashish" }
     var currentHour by remember {
@@ -404,28 +387,6 @@ fun GreetingAndReadyRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (callSummaryCount > 0) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        shape = CircleShape,
-                        color = DeepNavy.copy(alpha = 0.9f),
-                        border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.7f)),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .testTag("call_summary_chip")
-                            .clickable(role = Role.Button, onClick = onOpenCallSummaries)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.calls_badge_label, callSummaryCount),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = ElectricCyan,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                }
             }
         }
 
@@ -483,7 +444,6 @@ fun FullBodyAvatarHeroStage(
     onBubbleClick: () -> Unit,
     onVoiceControlClick: () -> Unit,
     onPhoneControlClick: () -> Unit,
-    onCallAssistantClick: () -> Unit,
     onAvatarToggleClick: () -> Unit,
     onSmartAssistantClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -799,13 +759,6 @@ fun FullBodyAvatarHeroStage(
                     onClick = onPhoneControlClick
                 )
                 HeroCapabilityRow(
-                    icon = Icons.Filled.PhoneInTalk,
-                    label = stringResource(R.string.home_cap_call_assistant),
-                    accent = CyanGlow,
-                    testTagName = "cap_call_assistant",
-                    onClick = onCallAssistantClick
-                )
-                HeroCapabilityRow(
                     icon = Icons.Filled.Face,
                     label = stringResource(R.string.home_cap_3d_avatar),
                     accent = MagentaGlow,
@@ -991,7 +944,6 @@ fun DashboardBentoRow(
     weatherState: WeatherUiState = WeatherUiState.Loading,
     orbState: OrbState = OrbState.IDLE,
     voicePersona: VoicePersona = VoicePersona.WARM_SWEET,
-    liveCallState: LiveCallState = LiveCallState(),
     isWakeWordListening: Boolean = false
 ) {
     var currentTimeMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -1260,14 +1212,12 @@ fun DashboardBentoRow(
             orbState,
             voicePersona,
             userMood,
-            liveCallState.phase,
             isWakeWordListening
         ) {
             resolveAiMood(
                 orbState = orbState,
                 voicePersona = voicePersona,
                 userMood = userMood,
-                liveCallState = liveCallState,
                 isWakeWordListening = isWakeWordListening
             )
         }
@@ -1275,7 +1225,6 @@ fun DashboardBentoRow(
             AiMoodTone.ATTENTIVE -> EmeraldPulse
             AiMoodTone.CURIOUS -> ElectricCyan
             AiMoodTone.EXPRESSIVE -> MagentaGlow
-            AiMoodTone.ON_DUTY -> CyanGlow
             AiMoodTone.CONCERNED -> AmberWarning
             AiMoodTone.WARM_HAPPY -> MagentaGlow
             AiMoodTone.PLAYFUL_BRIGHT -> AmberWarning
@@ -1291,7 +1240,6 @@ fun DashboardBentoRow(
             AiMoodTone.ATTENTIVE -> Icons.Filled.GraphicEq
             AiMoodTone.CURIOUS -> Icons.Filled.Psychology
             AiMoodTone.EXPRESSIVE -> Icons.AutoMirrored.Rounded.VolumeUp
-            AiMoodTone.ON_DUTY -> Icons.Filled.PhoneInTalk
             AiMoodTone.CONCERNED -> Icons.Filled.SentimentSatisfiedAlt
             AiMoodTone.WARM_HAPPY -> Icons.Filled.SentimentSatisfiedAlt
             AiMoodTone.PLAYFUL_BRIGHT -> Icons.Filled.AutoAwesome
@@ -1302,7 +1250,7 @@ fun DashboardBentoRow(
             AiMoodTone.ATTENTIVE -> Icons.Filled.Mic
             AiMoodTone.CURIOUS -> Icons.Filled.AutoAwesome
             AiMoodTone.EXPRESSIVE, AiMoodTone.WARM_HAPPY, AiMoodTone.PLAYFUL_BRIGHT, AiMoodTone.CALM_PEACEFUL -> Icons.Filled.Favorite
-            AiMoodTone.ON_DUTY, AiMoodTone.FOCUSED_READY, AiMoodTone.CONCERNED -> Icons.Filled.Star
+            AiMoodTone.FOCUSED_READY, AiMoodTone.CONCERNED -> Icons.Filled.Star
         }
 
         Surface(
@@ -1604,12 +1552,8 @@ fun RadhaNeonBottomNavBar(
             }
         }
 
-        // Raised Center Glowing Crown Orb (Voice Activation on Home)
-        val centerVoiceDesc = if (isVoiceActive) {
-            stringResource(R.string.cd_mic_stop)
-        } else {
-            stringResource(R.string.cd_mic_start)
-        }
+        // Raised Center Glowing Crown Orb (Opens All Apps Drawer)
+        val centerDrawerDesc = stringResource(R.string.cd_open_all_apps)
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -1637,7 +1581,7 @@ fun RadhaNeonBottomNavBar(
                     shape = CircleShape
                 )
                 .testTag("center_crown_orb_button")
-                .semantics { contentDescription = centerVoiceDesc }
+                .semantics { contentDescription = centerDrawerDesc }
                 .clickable(role = Role.Button, onClick = onCenterCrownClick)
         ) {
             GoldenCrownGlyph(modifier = Modifier.size(width = 30.dp, height = 20.dp))

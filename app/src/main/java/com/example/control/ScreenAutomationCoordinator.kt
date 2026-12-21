@@ -14,6 +14,12 @@ import java.util.Locale
 sealed interface ScreenCommand {
     data object NavigateBack : ScreenCommand
     data object NavigateHome : ScreenCommand
+    data object OpenRecents : ScreenCommand
+    data object OpenNotifications : ScreenCommand
+    data object OpenQuickSettings : ScreenCommand
+    data object LockScreen : ScreenCommand
+    data object TakeScreenshot : ScreenCommand
+    data object ToggleSplitScreen : ScreenCommand
     data class Scroll(val up: Boolean) : ScreenCommand
     data class TapTarget(val target: String) : ScreenCommand
     data class EnterText(val text: String, val submit: Boolean) : ScreenCommand
@@ -33,6 +39,30 @@ object ScreenCommandParser {
     )
     private val HOME_REGEX = Regex(
         pattern = "^\\s*(?:go\\s+(?:to\\s+)?home(?:\\s+screen)?|home\\s+screen\\s+(?:par\\s+jao|kholo)|होम\\s+स्क्रीन(?:\\s+पर\\s+जाओ)?)\\s*$",
+        options = setOf(RegexOption.IGNORE_CASE)
+    )
+    private val RECENTS_REGEX = Regex(
+        pattern = "^\\s*(?:(?:open|show)\\s+(?:recents?|recent\\s+apps?)|recent\\s+apps?\\s*(?:kholo|dikhao)|रीसेंट\\s+ऐप्स?\\s*(?:खोलो|दिखाओ))\\s*$",
+        options = setOf(RegexOption.IGNORE_CASE)
+    )
+    private val NOTIFICATIONS_REGEX = Regex(
+        pattern = "^\\s*(?:(?:open|show)\\s+notifications?|notification\\s*(?:panel|shade)?\\s*(?:kholo|dikhao)|नोटिफिकेशन\\s*(?:पैनल\\s*)?(?:खोलो|दिखाओ))\\s*$",
+        options = setOf(RegexOption.IGNORE_CASE)
+    )
+    private val QUICK_SETTINGS_REGEX = Regex(
+        pattern = "^\\s*(?:(?:open|show)\\s+quick\\s+settings?|control\\s+center\\s*(?:kholo|open\\s+karo)|क्विक\\s+सेटिंग्स\\s*(?:खोलो|दिखाओ))\\s*$",
+        options = setOf(RegexOption.IGNORE_CASE)
+    )
+    private val LOCK_SCREEN_REGEX = Regex(
+        pattern = "^\\s*(?:lock\\s+(?:the\\s+)?(?:phone|screen|device)|(?:phone|screen)\\s+lock\\s+(?:karo|kar\\s+do)|(?:फ़ोन|फोन|स्क्रीन)\\s+लॉक\\s+(?:करो|कर\\s+दो))\\s*$",
+        options = setOf(RegexOption.IGNORE_CASE)
+    )
+    private val SCREENSHOT_REGEX = Regex(
+        pattern = "^\\s*(?:take\\s+(?:a\\s+)?screenshot|capture\\s+screen|screenshot\\s+(?:lo|le\\s+lo|kheecho|khicho)|स्क्रीनशॉट\\s+(?:लो|ले\\s+लो|खींचो))\\s*$",
+        options = setOf(RegexOption.IGNORE_CASE)
+    )
+    private val SPLIT_SCREEN_REGEX = Regex(
+        pattern = "^\\s*(?:split\\s+screen(?:\\s+(?:on|kholo|karo))?|स्प्लिट\\s+स्क्रीन\\s*(?:खोलो|चालू\\s+करो)?)\\s*$",
         options = setOf(RegexOption.IGNORE_CASE)
     )
     private val SCROLL_DOWN_REGEX = Regex(
@@ -81,6 +111,12 @@ object ScreenCommandParser {
 
         if (BACK_REGEX.matches(text)) return ScreenCommand.NavigateBack
         if (HOME_REGEX.matches(text)) return ScreenCommand.NavigateHome
+        if (RECENTS_REGEX.matches(text)) return ScreenCommand.OpenRecents
+        if (NOTIFICATIONS_REGEX.matches(text)) return ScreenCommand.OpenNotifications
+        if (QUICK_SETTINGS_REGEX.matches(text)) return ScreenCommand.OpenQuickSettings
+        if (LOCK_SCREEN_REGEX.matches(text)) return ScreenCommand.LockScreen
+        if (SCREENSHOT_REGEX.matches(text)) return ScreenCommand.TakeScreenshot
+        if (SPLIT_SCREEN_REGEX.matches(text)) return ScreenCommand.ToggleSplitScreen
         if (SCROLL_DOWN_REGEX.matches(text)) return ScreenCommand.Scroll(up = false)
         if (SCROLL_UP_REGEX.matches(text)) return ScreenCommand.Scroll(up = true)
         if (DESCRIBE_SCREEN_REGEX.matches(text)) return ScreenCommand.DescribeScreen
@@ -147,6 +183,7 @@ object ScreenCommandParser {
     }
 }
 
+@Suppress("unused")
 class ScreenAutomationCoordinator(
     private val context: Context,
     private val appController: AndroidAppController,
@@ -164,237 +201,375 @@ class ScreenAutomationCoordinator(
         preferredLanguage: AssistantLanguage = AssistantLanguage.AUTO
     ): AppControlResult? {
         val command = ScreenCommandParser.parseCommand(rawInput) ?: return null
-        val service = RadhaAccessibilityService.instance
-
-        if (command is ScreenCommand.OpenAndSearchPlay) {
-            return executeOpenAndSearchPlay(command, service, preferredLanguage)
-        }
-
-        if (service == null) {
-            return AppControlResult(
-                handled = true,
-                success = false,
-                feedbackMessage = if (preferredLanguage == AssistantLanguage.ENGLISH) {
-                    "Screen Control requires Accessibility permission. Enable 'RADHA AI Screen Control' in Settings."
-                } else {
-                    "स्क्रीन कंट्रोल के लिए Accessibility अनुमति चालू करना ज़रूरी है। कृपया Settings में 'RADHA AI Screen Control' ऑन करें।"
-                }
-            )
-        }
 
         return when (command) {
+            is ScreenCommand.OpenAndSearchPlay -> executeOpenAndSearchPlay(command, preferredLanguage)
+
+            is ScreenCommand.NavigateHome -> {
+                val service = RadhaAccessibilityService.instance
+                if (service != null && service.navigateHome()) {
+                    return AppControlResult(
+                        handled = true,
+                        success = true,
+                        feedbackMessage = if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                            "Navigated to the Home screen."
+                        } else {
+                            "होम स्क्रीन पर आ गए हैं।"
+                        }
+                    )
+                }
+                val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_HOME)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                return try {
+                    context.startActivity(homeIntent)
+                    AppControlResult(
+                        handled = true,
+                        success = true,
+                        feedbackMessage = if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                            "Navigated to the Home screen."
+                        } else {
+                            "होम स्क्रीन पर आ गए हैं।"
+                        }
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unable to navigate Home", e)
+                    AppControlResult(
+                        handled = true,
+                        success = false,
+                        feedbackMessage = "Could not navigate to Home."
+                    )
+                }
+            }
+
             is ScreenCommand.NavigateBack -> {
+                val service = RadhaAccessibilityService.instance
+                    ?: return accessibilityRequiredResult(preferredLanguage)
                 val ok = service.navigateBack()
                 AppControlResult(
                     handled = true,
                     success = ok,
-                    feedbackMessage = if (ok) "पीछे (Back) नेविगेट कर दिया है।" else "Back navigation could not run."
+                    feedbackMessage = if (ok) {
+                        if (preferredLanguage == AssistantLanguage.ENGLISH) "Went back." else "पिछली स्क्रीन पर आ गए हैं।"
+                    } else {
+                        "Could not go back right now."
+                    }
                 )
             }
 
-            is ScreenCommand.NavigateHome -> {
-                val ok = service.navigateHome()
+            is ScreenCommand.OpenRecents -> {
+                val service = RadhaAccessibilityService.instance
+                    ?: return accessibilityRequiredResult(preferredLanguage)
+                val ok = service.openRecents()
                 AppControlResult(
                     handled = true,
                     success = ok,
-                    feedbackMessage = if (ok) "Home screen par aa gaye hain." else "Could not navigate to Home."
+                    feedbackMessage = if (ok) {
+                        if (preferredLanguage == AssistantLanguage.ENGLISH) "Opened recent apps." else "रीसेंट ऐप्स खोल दिए हैं।"
+                    } else {
+                        "Could not open recent apps right now."
+                    }
+                )
+            }
+
+            is ScreenCommand.OpenNotifications -> {
+                val service = RadhaAccessibilityService.instance
+                    ?: return accessibilityRequiredResult(preferredLanguage)
+                val ok = service.openNotifications()
+                AppControlResult(
+                    handled = true,
+                    success = ok,
+                    feedbackMessage = if (ok) {
+                        if (preferredLanguage == AssistantLanguage.ENGLISH) "Opened notifications." else "नोटिफिकेशन पैनल खोल दिया है।"
+                    } else {
+                        "Could not open notifications right now."
+                    }
+                )
+            }
+
+            is ScreenCommand.OpenQuickSettings -> {
+                val service = RadhaAccessibilityService.instance
+                    ?: return accessibilityRequiredResult(preferredLanguage)
+                val ok = service.openQuickSettings()
+                AppControlResult(
+                    handled = true,
+                    success = ok,
+                    feedbackMessage = if (ok) {
+                        if (preferredLanguage == AssistantLanguage.ENGLISH) "Opened Quick Settings." else "क्विक सेटिंग्स खोल दी हैं।"
+                    } else {
+                        "Could not open Quick Settings right now."
+                    }
+                )
+            }
+
+            is ScreenCommand.LockScreen -> {
+                val service = RadhaAccessibilityService.instance
+                    ?: return accessibilityRequiredResult(preferredLanguage)
+                val ok = service.lockScreen()
+                AppControlResult(
+                    handled = true,
+                    success = ok,
+                    feedbackMessage = if (ok) {
+                        if (preferredLanguage == AssistantLanguage.ENGLISH) "Locked the screen." else "स्क्रीन लॉक कर दी है।"
+                    } else {
+                        "Screen lock requires Android 9+ and Accessibility enabled."
+                    }
+                )
+            }
+
+            is ScreenCommand.TakeScreenshot -> {
+                val service = RadhaAccessibilityService.instance
+                    ?: return accessibilityRequiredResult(preferredLanguage)
+                val ok = service.takeScreenshotAction()
+                AppControlResult(
+                    handled = true,
+                    success = ok,
+                    feedbackMessage = if (ok) {
+                        if (preferredLanguage == AssistantLanguage.ENGLISH) "Screenshot captured." else "स्क्रीनशॉट ले लिया है।"
+                    } else {
+                        "Screenshot requires Android 9+ and Accessibility enabled."
+                    }
+                )
+            }
+
+            is ScreenCommand.ToggleSplitScreen -> {
+                val service = RadhaAccessibilityService.instance
+                    ?: return accessibilityRequiredResult(preferredLanguage)
+                val ok = service.toggleSplitScreen()
+                AppControlResult(
+                    handled = true,
+                    success = ok,
+                    feedbackMessage = if (ok) {
+                        if (preferredLanguage == AssistantLanguage.ENGLISH) "Toggled split screen." else "स्प्लिट स्क्रीन चालू/बंद कर दिया है।"
+                    } else {
+                        "Split screen is not available on this screen."
+                    }
                 )
             }
 
             is ScreenCommand.Scroll -> {
-                val ok = service.scrollScreen(directionUp = command.up)
-                val dirLabel = if (command.up) "ऊपर (up)" else "नीचे (down)"
+                val service = RadhaAccessibilityService.instance
+                    ?: return accessibilityRequiredResult(preferredLanguage)
+                val ok = service.scrollScreen(up = command.up)
                 AppControlResult(
                     handled = true,
                     success = ok,
-                    feedbackMessage = if (ok) "स्क्रीन $dirLabel स्क्रॉल कर दी है।" else "No scrollable area found on screen."
+                    feedbackMessage = if (ok) {
+                        if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                            if (command.up) "Scrolled up." else "Scrolled down."
+                        } else {
+                            if (command.up) "ऊपर स्क्रॉल कर दिया है।" else "नीचे स्क्रॉल कर दिया है।"
+                        }
+                    } else {
+                        "Could not scroll on this screen."
+                    }
                 )
             }
 
             is ScreenCommand.TapTarget -> {
-                val snap = service.captureScreenSnapshot()
-                if (snap.isProtectedContext) {
-                    return AppControlResult(
+                val service = RadhaAccessibilityService.instance
+                    ?: return accessibilityRequiredResult(preferredLanguage)
+                val res = service.tapByTextOrDescription(command.target)
+                if (res.isSuccess) {
+                    val label = res.getOrNull() ?: command.target
+                    AppControlResult(
                         handled = true,
-                        success = false,
-                        feedbackMessage = "सुरक्षा नियम: Permission dialog, PIN या पासवर्ड स्क्रीन पर RADHA ऑटो-टैप नहीं करती।"
+                        success = true,
+                        feedbackMessage = if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                            "Tapped \"$label\"."
+                        } else {
+                            "\"$label\" पर टैप कर दिया है।"
+                        }
                     )
-                }
-                val ok = service.tapNodeByQuery(command.target)
-                AppControlResult(
-                    handled = true,
-                    success = ok,
-                    feedbackMessage = if (ok) {
-                        "\"${command.target}\" पर टैप कर दिया है।"
+                } else {
+                    val err = res.exceptionOrNull()
+                    val msg = if (err is SecurityException) {
+                        if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                            "Blocked for your security: cannot auto-tap protected system, payment, or PIN screens."
+                        } else {
+                            "सुरक्षा के लिए पासवर्ड, PIN, पेमेंट या सिस्टम अनुमति स्क्रीन पर ऑटो-टैप बंद है।"
+                        }
                     } else {
-                        "स्क्रीन पर \"${command.target}\" बटन नहीं मिला।"
+                        if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                            "Could not find \"${command.target}\" on the current screen."
+                        } else {
+                            "अभी की स्क्रीन पर \"${command.target}\" नहीं मिला।"
+                        }
                     }
-                )
+                    AppControlResult(handled = true, success = false, feedbackMessage = msg)
+                }
             }
 
             is ScreenCommand.EnterText -> {
-                val snap = service.captureScreenSnapshot()
-                if (snap.isProtectedContext) {
-                    return AppControlResult(
+                val service = RadhaAccessibilityService.instance
+                    ?: return accessibilityRequiredResult(preferredLanguage)
+                val res = service.enterText(command.text, submit = command.submit)
+                if (res.isSuccess) {
+                    AppControlResult(
                         handled = true,
-                        success = false,
-                        feedbackMessage = "सुरक्षा नियम: संवेदनशील स्क्रीन पर RADHA ऑटो-टाइप नहीं करती।"
+                        success = true,
+                        feedbackMessage = if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                            "Typed \"${command.text}\"."
+                        } else {
+                            "\"${command.text}\" टाइप कर दिया है।"
+                        }
                     )
-                }
-                val ok = service.enterTextInSearchOrFocusedField(command.text, submitSearch = command.submit)
-                AppControlResult(
-                    handled = true,
-                    success = ok,
-                    feedbackMessage = if (ok) {
-                        "\"${command.text}\" टाइप कर दिया है।"
+                } else {
+                    val err = res.exceptionOrNull()
+                    val msg = if (err is SecurityException) {
+                        if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                            "Blocked for security on password/PIN fields."
+                        } else {
+                            "पासवर्ड या PIN फ़ील्ड में टाइप करना सुरक्षा के लिए बंद है।"
+                        }
                     } else {
-                        "स्क्रीन पर कोई टेक्स्ट बॉक्स नहीं मिला। पहले सर्च बॉक्स पर टैप करें।"
+                        if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                            "Please focus a text box first before asking me to type."
+                        } else {
+                            "पहले किसी टेक्स्ट बॉक्स पर टैप करें, फिर मैं टाइप कर दूँगी।"
+                        }
                     }
-                )
+                    AppControlResult(handled = true, success = false, feedbackMessage = msg)
+                }
             }
 
             is ScreenCommand.DescribeScreen -> {
-                val snap = service.captureScreenSnapshot()
-                if (snap.isProtectedContext) {
-                    return AppControlResult(
-                        handled = true,
-                        success = true,
-                        feedbackMessage = "अभी एक सुरक्षित सिस्टम/पासवर्ड स्क्रीन खुली है, जिसे RADHA गोपनीयता के लिए नहीं पढ़ती।"
-                    )
+                val service = RadhaAccessibilityService.instance
+                    ?: return accessibilityRequiredResult(preferredLanguage)
+                val res = service.collectVisibleScreenSummary()
+                if (res.isSuccess) {
+                    val (pkg, items) = res.getOrThrow()
+                    val preview = if (items.isEmpty()) {
+                        if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                            "The active screen ($pkg) has no readable text right now."
+                        } else {
+                            "अभी की स्क्रीन पर पढ़ने लायक टेक्स्ट नहीं मिला।"
+                        }
+                    } else {
+                        val joined = items.take(12).joinToString(" • ")
+                        if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                            "On screen right now: $joined"
+                        } else {
+                            "स्क्रीन पर अभी यह दिख रहा है: $joined"
+                        }
+                    }
+                    AppControlResult(handled = true, success = true, feedbackMessage = preview)
+                } else {
+                    val msg = if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                        "Screen reading is paused on protected system, permission, or PIN screens."
+                    } else {
+                        "सुरक्षा के लिए PIN, पासवर्ड या सिस्टम अनुमति स्क्रीन को नहीं पढ़ा जा सकता।"
+                    }
+                    AppControlResult(handled = true, success = false, feedbackMessage = msg)
                 }
-                val summary = snap.toPromptSummary(maxElements = 35)
-                val plan = aiService.planScreenAction(
-                    goal = "Summarize concisely in 1-2 spoken sentences what is visible on the user's current screen.",
-                    screenSnapshot = summary,
-                    preferredLanguage = preferredLanguage
-                )
-                AppControlResult(
-                    handled = true,
-                    success = true,
-                    feedbackMessage = plan.spokenFeedback
-                )
             }
-
-            is ScreenCommand.OpenAndSearchPlay -> error("Handled above")
         }
+    }
+
+    private fun accessibilityRequiredResult(preferredLanguage: AssistantLanguage): AppControlResult {
+        return AppControlResult(
+            handled = true,
+            success = false,
+            feedbackMessage = if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                "Please enable RADHA AI Screen Control in Android Accessibility Settings first."
+            } else {
+                "यह काम करने के लिए कृपया Android Accessibility Settings में RADHA AI Screen Control चालू करें।"
+            }
+        )
     }
 
     private suspend fun executeOpenAndSearchPlay(
         cmd: ScreenCommand.OpenAndSearchPlay,
-        service: RadhaAccessibilityService?,
         preferredLanguage: AssistantLanguage
     ): AppControlResult {
-        // Fast intent launch for target app
-        val openResult = appController.executeCommand(AppControlCommand.OpenApp(cmd.appName))
-        if (!openResult.success) {
-            return openResult
-        }
-
-        // If Accessibility isn't enabled, try YouTube search URL fallback honestly & tell user about Accessibility
-        if (service == null) {
-            if (cmd.appName.equals("YouTube", ignoreCase = true)) {
-                val ytSearchIntent = Intent(
-                    Intent.ACTION_VIEW,
-                    "https://www.youtube.com/results?search_query=${Uri.encode(cmd.query)}".toUri()
-                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                try {
-                    context.startActivity(ytSearchIntent)
-                } catch (_: Exception) {
-                }
-            }
-            return AppControlResult(
-                handled = true,
-                success = true,
-                feedbackMessage = if (preferredLanguage == AssistantLanguage.ENGLISH) {
-                    "Opened ${cmd.appName} with \"${cmd.query}\". Enable Accessibility Service in Settings for full auto-tap & playback."
-                } else {
-                    "${cmd.appName} में \"${cmd.query}\" खोल दिया है। अपने-आप वीडियो चलाने के लिए Settings में Accessibility Service ऑन करें।"
-                }
-            )
-        }
-
-        // Multi-step Accessibility automation:
-        // 1. Wait for app window
-        delay(1_250L)
-
-        // 2. Find & tap Search button
-        var searchOpened = service.tapSearchButton()
-        if (!searchOpened) {
-            // Ask Gemini to locate search element if app uses custom labels
-            val snap = service.captureScreenSnapshot()
-            if (!snap.isProtectedContext && snap.elements.isNotEmpty()) {
-                val plan = runCatching {
-                    aiService.planScreenAction(
-                        goal = "Find and tap the search bar or search icon in ${cmd.appName}",
-                        screenSnapshot = snap.toPromptSummary(),
-                        preferredLanguage = preferredLanguage
-                    )
-                }.getOrNull()
-                if (plan != null && plan.action.equals("TAP", ignoreCase = true) && plan.target.isNotBlank()) {
-                    searchOpened = service.tapNodeByQuery(plan.target)
-                }
-            }
-        }
-        if (searchOpened) {
-            delay(550L)
-        }
-
-        // 3. Enter search query and submit
-        val typed = service.enterTextInSearchOrFocusedField(cmd.query, submitSearch = true)
-        if (!typed && cmd.appName.equals("YouTube", ignoreCase = true)) {
-            // Reliable fallback if custom search bar wasn't editable directly
+        if (cmd.appName.equals("YouTube", ignoreCase = true)) {
             val ytSearchIntent = Intent(
                 Intent.ACTION_VIEW,
                 "https://www.youtube.com/results?search_query=${Uri.encode(cmd.query)}".toUri()
             ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-            try {
+            return try {
                 context.startActivity(ytSearchIntent)
-            } catch (_: Exception) {
-            }
-        }
-
-        if (!cmd.autoPlayFirst) {
-            return AppControlResult(
-                handled = true,
-                success = true,
-                feedbackMessage = "${cmd.appName} पर \"${cmd.query}\" सर्च कर दिया है।"
-            )
-        }
-
-        // 4. Wait for search results and tap first playable result
-        delay(1_600L)
-        var played = service.tapFirstPlayableResult(cmd.query)
-        if (!played) {
-            // Retry once after brief settle or ask AI for first result label
-            delay(700L)
-            val snap = service.captureScreenSnapshot()
-            if (!snap.isProtectedContext && snap.elements.isNotEmpty()) {
-                val plan = runCatching {
-                    aiService.planScreenAction(
-                        goal = "Tap the first relevant result for \"${cmd.query}\" to play it (skip search box and ads).",
-                        screenSnapshot = snap.toPromptSummary(),
-                        preferredLanguage = preferredLanguage
-                    )
-                }.getOrNull()
-                if (plan != null && plan.action.equals("TAP", ignoreCase = true) && plan.target.isNotBlank()) {
-                    played = service.tapNodeByQuery(plan.target)
+                var playedFirst = false
+                if (cmd.autoPlayFirst) {
+                    val service = RadhaAccessibilityService.instance
+                    if (service != null) {
+                        delay(1_800L)
+                        playedFirst = service.tapFirstPlayableSearchResult(cmd.query)
+                    }
                 }
+                AppControlResult(
+                    handled = true,
+                    success = true,
+                    feedbackMessage = if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                        if (playedFirst) {
+                            "Opened YouTube and playing \"${cmd.query}\"."
+                        } else {
+                            "Opened YouTube search for \"${cmd.query}\"."
+                        }
+                    } else {
+                        if (playedFirst) {
+                            "YouTube पर \"${cmd.query}\" चला दिया है।"
+                        } else {
+                            "YouTube पर \"${cmd.query}\" खोल दिया है।"
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to launch YouTube search intent", e)
+                appController.executeCommand(AppControlCommand.OpenApp(cmd.appName))
             }
         }
 
-        return if (played) {
-            AppControlResult(
-                handled = true,
-                success = true,
-                feedbackMessage = "${cmd.appName} पर \"${cmd.query}\" सर्च करके चला दिया है।"
-            )
-        } else {
-            Log.d(TAG, "Displayed search results on ${cmd.appName}, manual tap needed for playback")
-            AppControlResult(
-                handled = true,
-                success = true,
-                feedbackMessage = "${cmd.appName} पर \"${cmd.query}\" के रिज़ल्ट दिखा दिए हैं। कृपया पसंदीदा वीडियो/गाना चुनें।"
-            )
+        if (cmd.appName.equals("Spotify", ignoreCase = true)) {
+            val spotifyIntent = Intent(
+                Intent.ACTION_VIEW,
+                "https://open.spotify.com/search/${Uri.encode(cmd.query)}".toUri()
+            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            return try {
+                context.startActivity(spotifyIntent)
+                var playedFirst = false
+                if (cmd.autoPlayFirst) {
+                    val service = RadhaAccessibilityService.instance
+                    if (service != null) {
+                        delay(1_800L)
+                        playedFirst = service.tapFirstPlayableSearchResult(cmd.query)
+                    }
+                }
+                AppControlResult(
+                    handled = true,
+                    success = true,
+                    feedbackMessage = if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                        if (playedFirst) {
+                            "Opened Spotify and playing \"${cmd.query}\"."
+                        } else {
+                            "Opened Spotify search for \"${cmd.query}\"."
+                        }
+                    } else {
+                        if (playedFirst) {
+                            "Spotify पर \"${cmd.query}\" चला दिया है।"
+                        } else {
+                            "Spotify पर \"${cmd.query}\" सर्च खोल दिया है।"
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to launch Spotify search intent", e)
+                appController.executeCommand(AppControlCommand.OpenApp(cmd.appName))
+            }
         }
+
+        val openResult = appController.executeCommand(AppControlCommand.OpenApp(cmd.appName))
+        if (!openResult.success) return openResult
+
+        return AppControlResult(
+            handled = true,
+            success = true,
+            feedbackMessage = if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                "Opened ${cmd.appName} for \"${cmd.query}\"."
+            } else {
+                "${cmd.appName} खोल दिया है।"
+            }
+        )
     }
 }

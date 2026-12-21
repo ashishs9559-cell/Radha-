@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -35,15 +36,15 @@ class MainActivity : ComponentActivity() {
             aiService = RadhaAppGraph.aiService,
             voiceInputManager = RadhaAppGraph.voiceInputManager,
             ttsManager = RadhaAppGraph.ttsManager,
-            callAssistantCoordinator = RadhaAppGraph.callAssistantCoordinator,
             wakeWordManager = RadhaAppGraph.wakeWordManager,
             memoryRepository = RadhaAppGraph.memoryRepository,
-            callSummaryRepository = RadhaAppGraph.callSummaryRepository,
             appController = RadhaAppGraph.appController,
             screenAutomationCoordinator = RadhaAppGraph.screenAutomationCoordinator,
+            weatherService = RadhaAppGraph.weatherService,
             reminderScheduler = RadhaAppGraph.reminderScheduler,
             radhaBrain = RadhaAppGraph.radhaBrain,
             voiceSessionManager = RadhaAppGraph.voiceSessionManager,
+            installedAppsRepository = RadhaAppGraph.installedAppsRepository,
             releaseAudioManagersOnClear = false,
             isAppForegroundFlow = RadhaAppGraph.backgroundVoiceCoordinator.isMainActivityInForeground
         )
@@ -54,6 +55,11 @@ class MainActivity : ComponentActivity() {
                 RadhaScreen(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 
     override fun onStart() {

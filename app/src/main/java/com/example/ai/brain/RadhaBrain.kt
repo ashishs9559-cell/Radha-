@@ -25,6 +25,8 @@ class ReasoningEngine {
             DetectedUserEmotion.WARM_POSITIVE -> "User is upbeat; match their warmth with joyful energy."
             DetectedUserEmotion.PLAYFUL -> "User is playful; respond cheerfully with light natural wit."
             DetectedUserEmotion.FOCUSED -> "User is focused; be sharp, crisp, and helpful."
+            DetectedUserEmotion.GRATEFUL -> "User is expressing gratitude; respond warmly and graciously."
+            DetectedUserEmotion.CONFUSED -> "User seems confused; explain simply and clearly step by step."
             DetectedUserEmotion.NEUTRAL -> "Respond warmly, naturally, and concisely."
         }
         val followUpHint = if (understanding.isFollowUp) {
@@ -171,6 +173,7 @@ class RadhaBrain(
         // 5. Local timed reminder / explicit memory capture right away
         var localStatusMessage: String? = null
         var localReminderScheduled = false
+        var localMemorySaved: Pair<com.example.data.MemoryCategory, String>? = null
         val explicitReminder = understanding.explicitReminder
         if (explicitReminder != null) {
             val (dueAtMillis, label) = explicitReminder
@@ -182,12 +185,39 @@ class RadhaBrain(
         } else {
             understanding.explicitMemory?.let { (category, fact) ->
                 memoryEngine.saveFact(fact, category)
+                localMemorySaved = category to fact
                 localStatusMessage = "Memory saved: $fact"
             }
         }
 
         // 6. Retrieve relevant memories & live context
         val relevantMemories: List<PersonalMemory> = memoryEngine.retrieveRelevantMemories(text, limit = 15)
+
+        // 6.5. Instant local brain fast path (time, date, tomorrow, live weather, quick math,
+        //      identity, memory lookup, goodbye, or standalone memory/reminder confirmation)
+        val isGoodbye = understandingEngine.isEndConversationPhrase(text)
+        LocalInstantBrain.tryResolve(
+            understanding = understanding,
+            ownerName = ownerName,
+            preferredLanguage = preferredLanguage,
+            weatherState = weatherState,
+            memories = relevantMemories,
+            localReminderScheduled = localReminderScheduled,
+            localMemorySaved = localMemorySaved,
+            isGoodbye = isGoodbye
+        )?.let { instant ->
+            emit(
+                BrainOutputEvent.CompletedReply(
+                    text = instant.text,
+                    statusMessage = localStatusMessage,
+                    providerId = "radha_brain_local",
+                    isOfflineFallback = false,
+                    shouldContinueListening = instant.shouldContinueListening
+                )
+            )
+            return@flow
+        }
+
         val liveContext = contextManager.buildLiveContext(weatherState = weatherState)
         val guidance = reasoningEngine.buildGuidance(understanding)
 

@@ -125,15 +125,29 @@ class ExampleUnitTest {
         """.trimIndent()
         val parsed = com.example.data.OpenMeteoWeatherService.parseOpenMeteoResponse(
             jsonText = sampleJson,
-            locationLabel = "Delhi, India"
+            locationLabel = "Prayagraj, Uttar Pradesh",
+            isFromDeviceLocation = true
         )
         org.junit.Assert.assertNotNull(parsed)
         assertEquals(26.4, parsed!!.temperatureCelsius, 0.01)
         assertEquals("Partly Cloudy", parsed.conditionLabel)
-        assertEquals("Delhi, India", parsed.locationLabel)
+        assertEquals("Prayagraj, Uttar Pradesh", parsed.locationLabel)
         assertEquals(48, parsed.humidityPercent)
         assertEquals(true, parsed.isDay)
+        assertEquals(true, parsed.isFromDeviceLocation)
         assertEquals("Rainy", com.example.data.OpenMeteoWeatherService.wmoCodeToCondition(63))
+
+        val reverseJson = """
+            {
+              "city": "Prayagraj",
+              "principalSubdivision": "Uttar Pradesh",
+              "countryName": "India"
+            }
+        """.trimIndent()
+        assertEquals(
+            "Prayagraj, Uttar Pradesh",
+            com.example.data.OpenMeteoWeatherService.parseBigDataCloudReverseResponse(reverseJson)
+        )
     }
 
     @Test
@@ -150,12 +164,6 @@ class ExampleUnitTest {
 
         val error = com.example.data.resolveAiMood(orbState = com.example.data.OrbState.ERROR)
         assertEquals("Concerned", error.label)
-
-        val onCall = com.example.data.resolveAiMood(
-            orbState = com.example.data.OrbState.SPEAKING,
-            liveCallState = com.example.data.LiveCallState(phase = com.example.data.LiveCallPhase.ACTIVE_SPEAKING_REPLY)
-        )
-        assertEquals("On Duty", onCall.label)
 
         val idleCheerful = com.example.data.resolveAiMood(
             orbState = com.example.data.OrbState.IDLE,
@@ -474,6 +482,191 @@ class ExampleUnitTest {
             val finalReply = chatEvents.filterIsInstance<com.example.ai.brain.BrainOutputEvent.CompletedReply>().first()
             assertEquals("जी Ashish, सब ठीक है!", finalReply.text)
             assertEquals("fake_gemini", finalReply.providerId)
+        }
+    }
+
+    @Test
+    fun `app and screen parsers support full Hindi English and Hinglish launcher voice control`() {
+        // All Apps Drawer commands
+        assertEquals(AppControlCommand.OpenAllApps, AppControlParser.parseCommand("Open all apps"))
+        assertEquals(AppControlCommand.OpenAllApps, AppControlParser.parseCommand("saare apps dikhao"))
+        assertEquals(AppControlCommand.OpenAllApps, AppControlParser.parseCommand("सभी ऐप दिखाओ"))
+
+        // Expanded settings
+        assertEquals(AppControlCommand.OpenSettings("hotspot"), AppControlParser.parseCommand("Hotspot kholo"))
+        assertEquals(AppControlCommand.OpenSettings("airplane"), AppControlParser.parseCommand("Open flight mode"))
+        assertEquals(AppControlCommand.OpenSettings("mobile_data"), AppControlParser.parseCommand("mobile data khol do"))
+        assertEquals(AppControlCommand.OpenSettings("battery"), AppControlParser.parseCommand("बैटरी सेटिंग्स खोलो"))
+        assertEquals(AppControlCommand.OpenSettings("home"), AppControlParser.parseCommand("Open default launcher"))
+
+        // Media controls
+        assertEquals(
+            AppControlCommand.MediaControl(com.example.control.MediaControlAction.NEXT),
+            AppControlParser.parseCommand("Agla gaana chalao")
+        )
+        assertEquals(
+            AppControlCommand.MediaControl(com.example.control.MediaControlAction.PREVIOUS),
+            AppControlParser.parseCommand("Previous song")
+        )
+        assertEquals(
+            AppControlCommand.MediaControl(com.example.control.MediaControlAction.PAUSE),
+            AppControlParser.parseCommand("गाना रोको")
+        )
+        assertEquals(
+            AppControlCommand.MediaControl(com.example.control.MediaControlAction.PLAY_PAUSE),
+            AppControlParser.parseCommand("Resume music")
+        )
+
+        // Global accessibility device controls
+        assertEquals(ScreenCommand.OpenRecents, ScreenCommandParser.parseCommand("Recent apps kholo"))
+        assertEquals(ScreenCommand.OpenNotifications, ScreenCommandParser.parseCommand("Notification panel dikhao"))
+        assertEquals(ScreenCommand.OpenQuickSettings, ScreenCommandParser.parseCommand("Open quick settings"))
+        assertEquals(ScreenCommand.LockScreen, ScreenCommandParser.parseCommand("फोन लॉक करो"))
+        assertEquals(ScreenCommand.TakeScreenshot, ScreenCommandParser.parseCommand("Screenshot lo"))
+        assertEquals(ScreenCommand.ToggleSplitScreen, ScreenCommandParser.parseCommand("Split screen on"))
+    }
+
+    @Test
+    fun `installed apps filter sorts prefix matches first and finds best voice launch match`() {
+        val sampleApps = listOf(
+            com.example.control.InstalledAppInfo("My Calendar", "com.my.calendar", "MainActivity"),
+            com.example.control.InstalledAppInfo("Camera", "com.android.camera", "CameraActivity"),
+            com.example.control.InstalledAppInfo("Calculator", "com.android.calc", "CalcActivity"),
+            com.example.control.InstalledAppInfo("WhatsApp", "com.whatsapp", "HomeActivity")
+        )
+        val filteredCal = com.example.control.InstalledAppsFilter.filter(sampleApps, "cal")
+        assertEquals(listOf("Calculator", "My Calendar"), filteredCal.map { it.label })
+
+        val bestExact = com.example.control.InstalledAppsFilter.findBestMatch(sampleApps, "camera")
+        assertEquals("com.android.camera", bestExact?.packageName)
+
+        val bestContains = com.example.control.InstalledAppsFilter.findBestMatch(sampleApps, "whats")
+        assertEquals("com.whatsapp", bestContains?.packageName)
+    }
+
+    @Test
+    fun `local instant brain solves math, weather, identity, and Hinglish memory saves without cloud calls`() {
+        kotlinx.coroutines.runBlocking {
+            var providerCalls = 0
+            val countingProvider = object : com.example.ai.providers.AIProvider {
+                override val providerId: String = "counting_cloud"
+                override val isOnlineRequired: Boolean = true
+                override fun isAvailable(): Boolean = true
+                override fun streamReply(request: com.example.ai.providers.AIRequest): kotlinx.coroutines.flow.Flow<String> =
+                    kotlinx.coroutines.flow.flow {
+                        providerCalls++
+                        emit("cloud")
+                    }
+            }
+            val brain = com.example.ai.brain.RadhaBrain(
+                providerManager = com.example.ai.providers.ProviderManager(
+                    context = null,
+                    primaryProvider = countingProvider
+                )
+            )
+
+            // 1. Quick math + Hinglish wording
+            val mathEvents = mutableListOf<com.example.ai.brain.BrainOutputEvent>()
+            brain.processTurn("25 x 4 kitna hota hai?", emptyList(), com.example.data.AssistantLanguage.AUTO, "Ashish")
+                .collect { mathEvents.add(it) }
+            val mathReply = mathEvents.filterIsInstance<com.example.ai.brain.BrainOutputEvent.CompletedReply>().single()
+            assertEquals("radha_brain_local", mathReply.providerId)
+            org.junit.Assert.assertTrue(mathReply.text.contains("100"))
+
+            // 2. Percentage math
+            val pctResult = com.example.ai.brain.LocalInstantBrain.solveQuickMath("20% of 500")
+            assertEquals("100", pctResult?.second)
+
+            // 3. Cached live weather resolves locally
+            val weatherState = com.example.data.WeatherUiState.Ready(
+                com.example.data.LiveWeatherInfo(
+                    temperatureCelsius = 28.4,
+                    conditionLabel = "Clear",
+                    weatherCode = 0,
+                    locationLabel = "Prayagraj"
+                )
+            )
+            val weatherEvents = mutableListOf<com.example.ai.brain.BrainOutputEvent>()
+            brain.processTurn(
+                rawInput = "Aaj mausam kaisa hai?",
+                history = emptyList(),
+                preferredLanguage = com.example.data.AssistantLanguage.AUTO,
+                ownerName = "Ashish",
+                weatherState = weatherState
+            ).collect { weatherEvents.add(it) }
+            val weatherReply = weatherEvents.filterIsInstance<com.example.ai.brain.BrainOutputEvent.CompletedReply>().single()
+            assertEquals("radha_brain_local", weatherReply.providerId)
+            org.junit.Assert.assertTrue(weatherReply.text.contains("28"))
+            org.junit.Assert.assertTrue(weatherReply.text.contains("Prayagraj"))
+
+            // 4. Hinglish explicit memory save resolves locally without cloud call
+            val memEvents = mutableListOf<com.example.ai.brain.BrainOutputEvent>()
+            brain.processTurn(
+                rawInput = "Yaad rakhna mujhe chai pasand hai",
+                history = emptyList(),
+                preferredLanguage = com.example.data.AssistantLanguage.AUTO,
+                ownerName = "Ashish"
+            ).collect { memEvents.add(it) }
+            val memReply = memEvents.filterIsInstance<com.example.ai.brain.BrainOutputEvent.CompletedReply>().single()
+            assertEquals("radha_brain_local", memReply.providerId)
+            org.junit.Assert.assertTrue(memReply.statusMessage?.contains("chai pasand hai") == true)
+
+            // 5. Identity resolves locally
+            val idEvents = mutableListOf<com.example.ai.brain.BrainOutputEvent>()
+            brain.processTurn("Tumhara naam kya hai?", emptyList(), com.example.data.AssistantLanguage.AUTO, "Ashish")
+                .collect { idEvents.add(it) }
+            val idReply = idEvents.filterIsInstance<com.example.ai.brain.BrainOutputEvent.CompletedReply>().single()
+            assertEquals("radha_brain_local", idReply.providerId)
+
+            assertEquals(0, providerCalls)
+        }
+    }
+
+    @Test
+    fun `stop voice phrase matcher handles Hindi Hinglish English stop commands without hijacking media stop`() {
+        val shouldStop = listOf(
+            "Stop",
+            "stop radha",
+            "Radha stop",
+            "Hey Radha stop",
+            "Hey AI stop",
+            "Stop listening",
+            "voice off",
+            "off ho jao",
+            "band karo",
+            "band ho jao",
+            "ruko",
+            "ruk jao",
+            "chup ho jao",
+            "so jao",
+            "bas karo",
+            "bye",
+            "स्टॉप",
+            "बंद हो जाओ",
+            "रुक जाओ"
+        )
+        shouldStop.forEach { phrase ->
+            org.junit.Assert.assertTrue(
+                "Expected stop phrase to match: $phrase",
+                com.example.ai.brain.UnderstandingEngine.isStopVoicePhrase(phrase)
+            )
+        }
+
+        val shouldNotStop = listOf(
+            "Stop music",
+            "music band karo",
+            "gaana roko",
+            "alarm band karo",
+            "stop timer",
+            "torch band karo",
+            "wifi off",
+            "what time is it"
+        )
+        shouldNotStop.forEach { phrase ->
+            org.junit.Assert.assertFalse(
+                "Expected media/device command NOT to stop RADHA: $phrase",
+                com.example.ai.brain.UnderstandingEngine.isStopVoicePhrase(phrase)
+            )
         }
     }
 }

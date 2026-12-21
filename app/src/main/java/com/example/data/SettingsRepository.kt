@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
-import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -24,26 +23,22 @@ class SettingsRepository(private val context: Context) {
         val SPEECH_RATE = floatPreferencesKey("speech_rate")
         val SPEECH_PITCH = floatPreferencesKey("speech_pitch")
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
-        val CALL_ASSISTANT_ENABLED = booleanPreferencesKey("call_assistant_enabled")
-        val CALL_APPROVAL_MODE = stringPreferencesKey("call_approval_mode")
-        val CALL_AUTO_DELAY_SEC = intPreferencesKey("call_auto_delay_sec")
-        val CALL_USE_SPEAKERPHONE = booleanPreferencesKey("call_use_speakerphone")
-        val CALL_GREETING = stringPreferencesKey("call_greeting")
         val USER_MOOD = stringPreferencesKey("user_mood")
+        val LOCATION_PERMISSION_PROMPTED = booleanPreferencesKey("location_permission_prompted")
     }
 
     val hasExplicitWakeWordChoice: Flow<Boolean> = context.radhaSettingsDataStore.data.map { prefs ->
         prefs.contains(Keys.WAKE_WORD_ENABLED)
     }
 
+    val hasPromptedLocationPermission: Flow<Boolean> = context.radhaSettingsDataStore.data.map { prefs ->
+        prefs[Keys.LOCATION_PERMISSION_PROMPTED] ?: false
+    }
+
     val settings: Flow<UserSettings> = context.radhaSettingsDataStore.data.map { prefs ->
         val languageName = prefs[Keys.LANGUAGE] ?: AssistantLanguage.AUTO.name
         val language = AssistantLanguage.entries.firstOrNull { it.name == languageName }
             ?: AssistantLanguage.AUTO
-
-        val modeName = prefs[Keys.CALL_APPROVAL_MODE] ?: CallApprovalMode.ASK_EVERY_TIME.name
-        val approvalMode = CallApprovalMode.entries.firstOrNull { it.name == modeName }
-            ?: CallApprovalMode.ASK_EVERY_TIME
 
         val personaName = prefs[Keys.VOICE_PERSONA] ?: VoicePersona.WARM_SWEET.name
         val voicePersona = VoicePersona.entries.firstOrNull { it.name == personaName }
@@ -66,12 +61,6 @@ class SettingsRepository(private val context: Context) {
             speechPitch = (prefs[Keys.SPEECH_PITCH] ?: 1.07f).coerceIn(0.8f, 1.25f),
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: false,
             wakeWordPhrase = RadhaDefaults.WAKE_WORD_PHRASE,
-            callAssistantEnabled = prefs[Keys.CALL_ASSISTANT_ENABLED] ?: false,
-            callApprovalMode = approvalMode,
-            callAutoAnswerDelaySec = (prefs[Keys.CALL_AUTO_DELAY_SEC] ?: 5).coerceIn(3, 15),
-            callUseSpeakerphone = prefs[Keys.CALL_USE_SPEAKERPHONE] ?: true,
-            callGreeting = prefs[Keys.CALL_GREETING]?.takeIf { it.isNotBlank() }
-                ?: RadhaDefaults.DEFAULT_CALL_GREETING,
             userMood = userMood
         )
     }
@@ -130,39 +119,15 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun setCallAssistantEnabled(enabled: Boolean) {
-        context.radhaSettingsDataStore.edit { prefs ->
-            prefs[Keys.CALL_ASSISTANT_ENABLED] = enabled
-        }
-    }
-
-    suspend fun setCallApprovalMode(mode: CallApprovalMode) {
-        context.radhaSettingsDataStore.edit { prefs ->
-            prefs[Keys.CALL_APPROVAL_MODE] = mode.name
-        }
-    }
-
-    suspend fun setCallAutoAnswerDelaySec(seconds: Int) {
-        context.radhaSettingsDataStore.edit { prefs ->
-            prefs[Keys.CALL_AUTO_DELAY_SEC] = seconds.coerceIn(3, 15)
-        }
-    }
-
-    suspend fun setCallUseSpeakerphone(enabled: Boolean) {
-        context.radhaSettingsDataStore.edit { prefs ->
-            prefs[Keys.CALL_USE_SPEAKERPHONE] = enabled
-        }
-    }
-
-    suspend fun setCallGreeting(greeting: String) {
-        context.radhaSettingsDataStore.edit { prefs ->
-            prefs[Keys.CALL_GREETING] = greeting.trim().ifBlank { RadhaDefaults.DEFAULT_CALL_GREETING }
-        }
-    }
-
     suspend fun setUserMood(mood: UserMood) {
         context.radhaSettingsDataStore.edit { prefs ->
             prefs[Keys.USER_MOOD] = mood.name
+        }
+    }
+
+    suspend fun markLocationPermissionPrompted() {
+        context.radhaSettingsDataStore.edit { prefs ->
+            prefs[Keys.LOCATION_PERMISSION_PROMPTED] = true
         }
     }
 }

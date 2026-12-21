@@ -23,17 +23,25 @@ class MemoryEngine(
         if (all.isEmpty()) return emptyList()
 
         val tokens = query.lowercase(Locale.ROOT)
-            .split(Regex("[\\s,?.!।]+"))
-            .filter { it.length >= 3 }
+            .split(Regex("[\\s,?.!।:;-]+"))
+            .filter { token ->
+                token.length >= 3 ||
+                    token.any { it in '\u0900'..'\u097F' } ||
+                    token.any { it.isDigit() }
+            }
             .toSet()
 
         if (tokens.isEmpty()) return all.take(limit)
 
+        val now = System.currentTimeMillis()
         return all.sortedByDescending { mem ->
             val lowerContent = mem.content.lowercase(Locale.ROOT)
-            var score = tokens.count { lowerContent.contains(it) } * 10
-            if (mem.remindAtMillis != null && mem.remindAtMillis > System.currentTimeMillis()) {
-                score += 4
+            var score = tokens.count { lowerContent.contains(it) } * 12
+            if (mem.remindAtMillis != null && mem.remindAtMillis > now) {
+                score += 6
+            }
+            if (mem.category == MemoryCategory.PREFERENCE || mem.category == MemoryCategory.PERSONAL) {
+                score += 2
             }
             score
         }.take(limit)

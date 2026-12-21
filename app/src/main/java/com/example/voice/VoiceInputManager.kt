@@ -2,6 +2,7 @@ package com.example.voice
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -58,6 +59,10 @@ class VoiceInputManager(
     private var listenStartElapsedMs = 0L
     private var speechDetectedInSession = false
     private var prematureRetryCount = 0
+    @Volatile
+    private var isManuallyStopped = false
+    @Volatile
+    private var lastPartialTranscript = ""
 
     private val retryStartRunnable = Runnable {
         startRecognizerInternal(activeLanguage, resetRetryCount = false)
@@ -91,6 +96,13 @@ class VoiceInputManager(
         }
 
         override fun onError(error: Int) {
+            if (isManuallyStopped) {
+                isManuallyStopped = false
+                destroyRecognizerOnMain()
+                _state.update { it.copy(isListening = false, rmsDb = 0f, partialTranscript = "", errorMessage = null) }
+                return
+            }
+
             val elapsed = SystemClock.elapsedRealtime() - listenStartElapsedMs
             val isNetworkFailure = error == SpeechRecognizer.ERROR_NETWORK ||
                 error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
@@ -98,36 +110,52 @@ class VoiceInputManager(
                 preferOfflineForSession = true
                 prematureRetryCount = 1
                 Log.w(TAG, "Speech network error=$error; retrying with EXTRA_PREFER_OFFLINE=true")
-                try {
-                    speechRecognizer?.cancel()
-                    speechRecognizer?.destroy()
-                } catch (_: Exception) {
-                }
-                speechRecognizer = null
+                destroyRecognizerOnMain()
                 mainHandler.removeCallbacks(retryStartRunnable)
-                mainHandler.postDelayed(retryStartRunnable, 200L)
+                mainHandler.postDelayed(retryStartRunnable, 220L)
                 return
             }
 
             val isTransientHandoff = (
                 error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                     error == SpeechRecognizer.ERROR_CLIENT ||
-                    (error == SpeechRecognizer.ERROR_NO_MATCH && !speechDetectedInSession && elapsed < 900L) ||
-                    (error == SpeechRecognizer.ERROR_AUDIO && !speechDetectedInSession && elapsed < 700L)
+                    (error == SpeechRecognizer.ERROR_NO_MATCH && !speechDetectedInSession && elapsed < 1_000L) ||
+                    (error == SpeechRecognizer.ERROR_AUDIO && !speechDetectedInSession && elapsed < 800L)
                 )
 
             if (isTransientHandoff && prematureRetryCount == 0 && pendingOneShot == null) {
                 prematureRetryCount = 1
                 Log.w(TAG, "Transient SpeechRecognizer error=$error (${elapsed}ms); recreating & retrying once")
-                try {
-                    speechRecognizer?.cancel()
-                    speechRecognizer?.destroy()
-                } catch (_: Exception) {
-                }
-                speechRecognizer = null
+                destroyRecognizerOnMain()
                 mainHandler.removeCallbacks(retryStartRunnable)
-                mainHandler.postDelayed(retryStartRunnable, 220L)
+                mainHandler.postDelayed(retryStartRunnable, 260L)
                 return
+            }
+
+            // If we already captured usable partial speech and hit NO_MATCH/TIMEOUT, deliver it cleanly.
+            val salvagedPartial = lastPartialTranscript.trim()
+            lastPartialTranscript = ""
+            if (salvagedPartial.isNotEmpty() &&
+                (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+            ) {
+                destroyRecognizerOnMain()
+                val deferred = pendingOneShot
+                pendingOneShot = null
+                _state.update { it.copy(isListening = false, rmsDb = 0f, partialTranscript = "", errorMessage = null) }
+                if (deferred != null) {
+                    deferred.complete(Result.success(salvagedPartial))
+                } else {
+                    _finalTranscripts.tryEmit(salvagedPartial)
+                }
+                return
+            }
+
+            if (error == SpeechRecognizer.ERROR_AUDIO ||
+                error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                error == SpeechRecognizer.ERROR_CLIENT ||
+                error == SpeechRecognizer.ERROR_SERVER
+            ) {
+                destroyRecognizerOnMain()
             }
 
             val mappedVoiceError = VoiceErrorHandler.fromSpeechRecognizerCode(error)
@@ -156,6 +184,10 @@ class VoiceInputManager(
         override fun onResults(results: Bundle?) {
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val best = matches?.firstOrNull()?.trim().orEmpty()
+                .ifEmpty { lastPartialTranscript.trim() }
+            lastPartialTranscript = ""
+            val manualStop = isManuallyStopped
+            isManuallyStopped = false
             val deferred = pendingOneShot
             pendingOneShot = null
             _state.update {
@@ -163,7 +195,7 @@ class VoiceInputManager(
                     isListening = false,
                     rmsDb = 0f,
                     partialTranscript = "",
-                    errorMessage = if (best.isEmpty() && deferred == null) {
+                    errorMessage = if (best.isEmpty() && deferred == null && !manualStop) {
                         "I couldn't hear anything. Please try again."
                     } else {
                         null
@@ -186,6 +218,7 @@ class VoiceInputManager(
             val partial = matches?.firstOrNull()?.trim().orEmpty()
             if (partial.isNotEmpty()) {
                 speechDetectedInSession = true
+                lastPartialTranscript = partial
                 _state.update { it.copy(partialTranscript = partial) }
             }
         }
@@ -226,6 +259,8 @@ class VoiceInputManager(
         resetRetryCount: Boolean
     ) {
         activeLanguage = language
+        isManuallyStopped = false
+        lastPartialTranscript = ""
         if (resetRetryCount) {
             prematureRetryCount = 0
             preferOfflineForSession = false
@@ -265,6 +300,14 @@ class VoiceInputManager(
                         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.speechTag)
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.speechTag)
+                        putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && language == AssistantLanguage.AUTO) {
+                            putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                            putStringArrayListExtra(
+                                RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                                arrayListOf("hi-IN", "en-IN")
+                            )
+                        }
                         if (preferOfflineForSession) {
                             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                         }
@@ -307,19 +350,27 @@ class VoiceInputManager(
     }
 
     fun stopListening() {
+        isManuallyStopped = true
+        lastPartialTranscript = ""
         mainHandler.removeCallbacks(retryStartRunnable)
         pendingOneShot?.let {
             pendingOneShot = null
             it.complete(Result.failure(IllegalStateException("Stopped listening.")))
         }
         mainHandler.post {
-            try {
-                speechRecognizer?.stopListening()
-            } catch (e: Exception) {
-                Log.w(TAG, "Error stopping SpeechRecognizer", e)
-            }
-            _state.update { it.copy(isListening = false, rmsDb = 0f) }
+            destroyRecognizerOnMain()
+            _state.update { it.copy(isListening = false, rmsDb = 0f, partialTranscript = "", errorMessage = null) }
         }
+    }
+
+    private fun destroyRecognizerOnMain() {
+        try {
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error destroying SpeechRecognizer", e)
+        }
+        speechRecognizer = null
     }
 
     fun clearError() {
@@ -327,13 +378,10 @@ class VoiceInputManager(
     }
 
     fun release() {
+        isManuallyStopped = true
+        mainHandler.removeCallbacks(retryStartRunnable)
         mainHandler.post {
-            try {
-                speechRecognizer?.destroy()
-            } catch (e: Exception) {
-                Log.w(TAG, "Error destroying SpeechRecognizer", e)
-            }
-            speechRecognizer = null
+            destroyRecognizerOnMain()
         }
     }
 }

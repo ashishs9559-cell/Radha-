@@ -41,7 +41,6 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -49,14 +48,11 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.automirrored.filled.PhoneForwarded
 import androidx.compose.material.icons.filled.NightsStay
-import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Summarize
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -98,8 +94,6 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.AssistantLanguage
 import com.example.data.ChatMessage
-import com.example.data.LiveCallPhase
-import com.example.data.LiveCallState
 import com.example.data.OrbState
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.CoralErrorSurface
@@ -127,10 +121,8 @@ import java.util.Locale
 fun RadhaTopHeader(
     orbState: OrbState,
     ownerName: String = "Ashish",
-    callAssistantActive: Boolean,
     isVoiceFocusMode: Boolean = false,
     onMenuClick: () -> Unit = {},
-    onCallAssistantClick: () -> Unit,
     onVoiceFocusToggle: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -142,34 +134,12 @@ fun RadhaTopHeader(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         // Left: Glowing Circular Menu Button (matching reference top-left)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            HeaderCircleIconButton(
-                icon = Icons.Filled.Menu,
-                contentDescription = stringResource(R.string.cd_menu_button),
-                onClick = onMenuClick,
-                testTagName = "menu_button"
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Box(contentAlignment = Alignment.TopEnd) {
-                HeaderCircleIconButton(
-                    icon = Icons.Filled.PhoneInTalk,
-                    contentDescription = stringResource(R.string.cd_call_assistant_button),
-                    tint = if (callAssistantActive) EmeraldPulse else StarlightWhite,
-                    borderColor = if (callAssistantActive) EmeraldPulse.copy(alpha = 0.75f) else CyanGlow.copy(alpha = 0.65f),
-                    onClick = onCallAssistantClick,
-                    testTagName = "call_assistant_button"
-                )
-                if (callAssistantActive) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 6.dp, end = 6.dp)
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(EmeraldPulse)
-                    )
-                }
-            }
-        }
+        HeaderCircleIconButton(
+            icon = Icons.Filled.Menu,
+            contentDescription = stringResource(R.string.cd_menu_button),
+            onClick = onMenuClick,
+            testTagName = "menu_button"
+        )
 
         // Center: Glowing Purple Lotus + RADHA + "Your AI Assistant"
         Column(
@@ -360,7 +330,6 @@ fun RadhaHubMenuSheet(
     onHistoryClick: () -> Unit,
     onNewChatClick: () -> Unit,
     onClearChatClick: () -> Unit,
-    onCallAssistantClick: () -> Unit,
     onMemoryClick: () -> Unit,
     onAppControlClick: () -> Unit,
     onSettingsClick: () -> Unit,
@@ -387,13 +356,6 @@ fun RadhaHubMenuSheet(
                 color = StarlightWhite
             )
 
-            HubMenuRow(
-                icon = Icons.Filled.PhoneInTalk,
-                title = stringResource(R.string.call_assist_title),
-                accent = EmeraldPulse,
-                testTagName = "hub_call_assistant_item",
-                onClick = { onDismiss(); onCallAssistantClick() }
-            )
             HubMenuRow(
                 icon = Icons.Filled.History,
                 title = stringResource(R.string.history_title),
@@ -482,7 +444,6 @@ private fun HubMenuRow(
 fun RadhaVoiceControlDock(
     isListening: Boolean,
     isSpeaking: Boolean,
-    isCallActive: Boolean,
     onSettingsClick: () -> Unit,
     onMicClick: () -> Unit,
     onEndClick: () -> Unit,
@@ -623,7 +584,7 @@ fun RadhaVoiceControlDock(
                     )
                     .border(
                         width = 1.2.dp,
-                        color = if (isCallActive) StarlightWhite else Color(0xFFFF8FA3).copy(alpha = 0.7f),
+                        color = Color(0xFFFF8FA3).copy(alpha = 0.7f),
                         shape = CircleShape
                     )
                     .testTag("dock_end_button")
@@ -631,7 +592,7 @@ fun RadhaVoiceControlDock(
                     .clickable(role = Role.Button, onClick = onEndClick)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.CallEnd,
+                    imageVector = Icons.Filled.Stop,
                     contentDescription = endDesc,
                     tint = StarlightWhite,
                     modifier = Modifier.size(25.dp)
@@ -650,300 +611,6 @@ fun RadhaVoiceControlDock(
 }
 
 @Composable
-fun LiveCallAssistantBanner(
-    callState: LiveCallState,
-    ownerName: String = "Ashish",
-    onAnswerWithRadha: () -> Unit,
-    onIgnorePrompt: () -> Unit,
-    onManualTakeover: () -> Unit,
-    onEndCall: () -> Unit,
-    onResumeCallAssistant: () -> Unit = {},
-    onOpenCallTranscript: (Long) -> Unit = {},
-    onDismissSummary: () -> Unit = {},
-    modifier: Modifier = Modifier
-) {
-    val visible = callState.isRingingPrompt ||
-        callState.isCallConversationActive ||
-        callState.isSummaryVisible
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn() + expandVertically(),
-        exit = fadeOut() + shrinkVertically(),
-        modifier = modifier
-    ) {
-        val accent = when {
-            callState.isRingingPrompt -> ElectricCyan
-            callState.isSummaryVisible -> NeonPurple
-            else -> EmeraldPulse
-        }
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = ElevatedNavy.copy(alpha = 0.94f),
-            border = BorderStroke(1.dp, accent.copy(alpha = 0.75f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .testTag(if (callState.isSummaryVisible) "call_summary_banner" else "live_call_banner")
-        ) {
-            val summary = callState.latestSummary
-            if (callState.isSummaryVisible && summary != null) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(
-                                imageVector = Icons.Filled.Summarize,
-                                contentDescription = null,
-                                tint = NeonPurple,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = "Call Summary • ${summary.callerLabel}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = StarlightWhite,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${summary.outcome} • ${summary.durationSeconds}s",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = ElectricCyan
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = onDismissSummary,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("dismiss_call_summary_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = stringResource(R.string.cd_dismiss),
-                                tint = SoftSlate,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = summary.summaryText,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = fontFamilyForText(summary.summaryText)
-                        ),
-                        color = StarlightWhite
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Follow-up: ${summary.followUpAction}",
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = fontFamilyForText(summary.followUpAction)
-                        ),
-                        color = SoftSlate
-                    )
-
-                    if (callState.canResumeInActiveCall && callState.isPhoneCallOffhook) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = stringResource(R.string.call_takeover_active_subtitle),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = EmeraldPulse
-                        )
-                    }
-
-                    if (summary.sessionId != null || (callState.canResumeInActiveCall && callState.isPhoneCallOffhook)) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (callState.canResumeInActiveCall && callState.isPhoneCallOffhook) {
-                                OutlinedButton(
-                                    onClick = onResumeCallAssistant,
-                                    shape = CircleShape,
-                                    border = BorderStroke(1.dp, EmeraldPulse.copy(alpha = 0.7f)),
-                                    modifier = Modifier.testTag("resume_call_assist_button")
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.call_resume_assist),
-                                        color = EmeraldPulse,
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                }
-                            }
-                            if (summary.sessionId != null) {
-                                TextButton(
-                                    onClick = { onOpenCallTranscript(summary.sessionId) },
-                                    modifier = Modifier.testTag("open_call_transcript_button")
-                                ) {
-                                    Text("Open Transcript", color = ElectricCyan)
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(
-                                imageVector = Icons.Filled.PhoneInTalk,
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = if (callState.isRingingPrompt) {
-                                        "Incoming Call • Asking ${ownerName.ifBlank { "Ashish" }}: ${callState.callerLabel}"
-                                    } else {
-                                        stringResource(R.string.call_active_title)
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = StarlightWhite,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val subtitle = when (callState.phase) {
-                                    LiveCallPhase.RINGING_AWAITING_PERMISSION -> {
-                                        val sec = callState.countdownSeconds
-                                        if (sec != null) {
-                                            "Auto-answering in ${sec}s unless ${ownerName.ifBlank { "Ashish" }} taps Ignore"
-                                        } else {
-                                            "पहले ${ownerName.ifBlank { "Ashish" }} से अनुमति • Tap Answer with RADHA"
-                                        }
-                                    }
-                                    LiveCallPhase.ACTIVE_SPEAKING_GREETING -> "Speaking \"मैं RADHA बोल रही हूँ\" on speakerphone…"
-                                    LiveCallPhase.ACTIVE_LISTENING_CALLER -> "Listening to caller…"
-                                    LiveCallPhase.ACTIVE_THINKING_REPLY -> "RADHA is generating reply…"
-                                    LiveCallPhase.ACTIVE_SPEAKING_REPLY -> "Speaking reply on speakerphone…"
-                                    LiveCallPhase.SUMMARY_READY -> "Call summary ready"
-                                    LiveCallPhase.ERROR -> callState.errorMessage ?: "Call assistant issue"
-                                    LiveCallPhase.IDLE -> ""
-                                }
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = fontFamilyForText(subtitle)
-                                    ),
-                                    color = accent
-                                )
-                            }
-                        }
-                    }
-
-                    if (callState.lastCallerTranscript.isNotBlank() && callState.isCallConversationActive) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Caller: ${callState.lastCallerTranscript}",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontFamily = fontFamilyForText(callState.lastCallerTranscript)
-                            ),
-                            color = SoftSlate,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    if (callState.isRingingPrompt) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = onAnswerWithRadha,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ElectricCyan,
-                                    contentColor = SpaceBlack
-                                ),
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("answer_with_radha_button")
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.call_answer_with_radha),
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = onIgnorePrompt,
-                                shape = CircleShape,
-                                border = BorderStroke(1.dp, SoftSlate.copy(alpha = 0.5f)),
-                                modifier = Modifier.testTag("ignore_call_prompt_button")
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.call_ignore_prompt),
-                                    color = StarlightWhite,
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                        }
-                    } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedButton(
-                                onClick = onManualTakeover,
-                                shape = CircleShape,
-                                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.75f)),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("manual_takeover_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.PhoneForwarded,
-                                    contentDescription = null,
-                                    tint = ElectricCyan,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.call_manual_takeover),
-                                    color = ElectricCyan,
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                            Button(
-                                onClick = onEndCall,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = CoralError,
-                                    contentColor = StarlightWhite
-                                ),
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("end_call_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CallEnd,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.call_end_call),
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun LanguageQuickSelector(
     selected: AssistantLanguage,
     onSelect: (AssistantLanguage) -> Unit,
@@ -953,8 +620,6 @@ fun LanguageQuickSelector(
     memoryCount: Int = 0,
     onOpenMemory: (() -> Unit)? = null,
     onOpenAppControl: (() -> Unit)? = null,
-    callSummaryCount: Int = 0,
-    onOpenCallSummaries: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -1057,36 +722,6 @@ fun LanguageQuickSelector(
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = "App Control",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = StarlightWhite
-                    )
-                }
-            }
-        }
-
-        if (onOpenCallSummaries != null) {
-            Surface(
-                shape = CircleShape,
-                color = MidnightNavy.copy(alpha = 0.78f),
-                border = BorderStroke(1.dp, EmeraldPulse.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .testTag("call_summary_chip")
-                    .clickable { onOpenCallSummaries() }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Summarize,
-                        contentDescription = null,
-                        tint = EmeraldPulse,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (callSummaryCount > 0) "Calls ($callSummaryCount)" else "Call Summaries",
                         style = MaterialTheme.typography.labelLarge,
                         color = StarlightWhite
                     )
@@ -1477,7 +1112,9 @@ fun ErrorBanner(
     canRetry: Boolean,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
 ) {
     AnimatedVisibility(
         visible = errorMessage != null,
@@ -1512,11 +1149,27 @@ fun ErrorBanner(
                         color = StarlightWhite,
                         modifier = Modifier.weight(1f)
                     )
-                    if (canRetry) {
+                    if (actionLabel != null && onAction != null) {
+                        TextButton(
+                            onClick = onAction,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("error_action_button")
+                        ) {
+                            Text(
+                                text = actionLabel,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = ElectricCyan
+                            )
+                        }
+                    } else if (canRetry) {
                         TextButton(
                             onClick = onRetry,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.testTag("retry_button")
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("retry_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Refresh,
@@ -1526,7 +1179,7 @@ fun ErrorBanner(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "Retry",
+                                text = stringResource(R.string.cd_retry),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = ElectricCyan
                             )

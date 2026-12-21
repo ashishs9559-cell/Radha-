@@ -10,18 +10,18 @@ import com.example.ai.brain.RadhaBrain
 import com.example.ai.providers.GeminiProvider
 import com.example.ai.providers.OfflineAIProvider
 import com.example.ai.providers.ProviderManager
-import com.example.call.CallAssistantCoordinator
 import com.example.commands.CommandRouter
 import com.example.control.AndroidAppController
+import com.example.control.InstalledAppsRepository
 import com.example.control.ReminderScheduler
 import com.example.control.ScreenAutomationCoordinator
-import com.example.data.CallSummaryRepository
 import com.example.data.ChatRepository
+import com.example.data.LiveWeatherService
 import com.example.data.MemoryRepository
+import com.example.data.OpenMeteoWeatherService
 import com.example.data.RadhaDatabase
 import com.example.data.SettingsRepository
 import com.example.overlay.BackgroundVoiceCoordinator
-import com.example.overlay.RadhaFloatingOverlayManager
 import com.example.voice.AudioFocusManager
 import com.example.voice.TextToSpeechManager
 import com.example.voice.VoiceInputManager
@@ -43,11 +43,11 @@ object RadhaAppGraph {
         private set
     lateinit var memoryRepository: MemoryRepository
         private set
-    lateinit var callSummaryRepository: CallSummaryRepository
-        private set
     lateinit var settingsRepository: SettingsRepository
         private set
     lateinit var aiService: RadhaAiService
+        private set
+    lateinit var installedAppsRepository: InstalledAppsRepository
         private set
     lateinit var appController: AndroidAppController
         private set
@@ -63,10 +63,6 @@ object RadhaAppGraph {
         private set
     lateinit var wakeWordManager: WakeWordManager
         private set
-    lateinit var callAssistantCoordinator: CallAssistantCoordinator
-        private set
-    lateinit var overlayManager: RadhaFloatingOverlayManager
-        private set
     lateinit var backgroundVoiceCoordinator: BackgroundVoiceCoordinator
         private set
     lateinit var reminderScheduler: ReminderScheduler
@@ -74,6 +70,8 @@ object RadhaAppGraph {
     lateinit var commandRouter: CommandRouter
         private set
     lateinit var radhaBrain: RadhaBrain
+        private set
+    lateinit var weatherService: LiveWeatherService
         private set
 
     fun ensureInitialized(context: Context) {
@@ -84,10 +82,10 @@ object RadhaAppGraph {
             val database = RadhaDatabase.getInstance(appContext)
             chatRepository = ChatRepository(database.chatDao())
             memoryRepository = MemoryRepository(database.memoryDao())
-            callSummaryRepository = CallSummaryRepository(database.callSummaryDao())
             settingsRepository = SettingsRepository(appContext)
             aiService = FirebaseRadhaAiService()
-            appController = AndroidAppController(appContext)
+            installedAppsRepository = InstalledAppsRepository(appContext)
+            appController = AndroidAppController(appContext, installedAppsRepository)
             screenAutomationCoordinator = ScreenAutomationCoordinator(
                 context = appContext,
                 appController = appController,
@@ -98,19 +96,8 @@ object RadhaAppGraph {
             voiceInputManager = VoiceInputManager(appContext, voiceSessionManager = voiceSessionManager)
             ttsManager = TextToSpeechManager(appContext, voiceSessionManager = voiceSessionManager)
             wakeWordManager = WakeWordManager(appContext, voiceSessionManager = voiceSessionManager)
-            callAssistantCoordinator = CallAssistantCoordinator(
-                context = appContext,
-                chatRepository = chatRepository,
-                settingsRepository = settingsRepository,
-                aiService = aiService,
-                voiceInputManager = voiceInputManager,
-                ttsManager = ttsManager,
-                wakeWordManager = wakeWordManager,
-                memoryRepository = memoryRepository,
-                callSummaryRepository = callSummaryRepository
-            )
-            overlayManager = RadhaFloatingOverlayManager(appContext)
             reminderScheduler = ReminderScheduler(appContext)
+            weatherService = OpenMeteoWeatherService(appContext)
             commandRouter = CommandRouter(
                 context = appContext,
                 appController = appController,
@@ -142,9 +129,7 @@ object RadhaAppGraph {
                 voiceInputManager = voiceInputManager,
                 ttsManager = ttsManager,
                 wakeWordManager = wakeWordManager,
-                callAssistantCoordinator = callAssistantCoordinator,
                 memoryRepository = memoryRepository,
-                overlayManager = overlayManager,
                 reminderScheduler = reminderScheduler,
                 radhaBrain = radhaBrain,
                 voiceSessionManager = voiceSessionManager

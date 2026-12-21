@@ -11,6 +11,8 @@ jobs:
   build-apk:
     name: Build Android Release APK
     runs-on: ubuntu-latest
+    env:
+      CI_GRADLE_JVMARGS: "-Xmx3g -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
 
     steps:
       - name: Checkout repository
@@ -40,8 +42,13 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Accept Android SDK licenses
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses and install SDK 36.1
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36.1" "build-tools;36.0.0" "platform-tools"
 
       - name: Prepare release signing keystore
         env:
@@ -56,7 +63,8 @@ jobs:
             echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
           else
-            PASS="RadhaReleaseKey2026"
+            PASS="$(openssl rand -hex 16)"
+            echo "::add-mask::$PASS"
             keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
               -storepass "$PASS" -alias upload -keypass "$PASS" \
               -keyalg RSA -keysize 2048 -validity 10000 \
@@ -66,13 +74,14 @@ jobs:
             echo "KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
           fi
 
-      - name: Set up Gradle 9.3.1
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "9.3.1"
 
       - name: Build Release APK (reCAPTCHA App Check enabled)
-        run: gradle :app:assembleRelease --no-daemon
+        run: ./gradlew :app:assembleRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" --no-daemon
 
       - name: Prepare RADHA-AI.apk
         run: cp app/build/outputs/apk/release/app-release.apk RADHA-AI.apk
