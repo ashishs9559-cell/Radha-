@@ -324,10 +324,12 @@ class FirebaseRadhaAiService : RadhaAiService {
             if (rootMsg.contains("App Check", ignoreCase = true) ||
                 rootMsg.contains("AppCheck", ignoreCase = true)
             ) {
+                val diag = fetchAppCheckTokenDiagnostic()
+                Log.e(TAG, "App Check diagnostic: $diag")
                 val appCheckMsg = if (preferredLanguage == AssistantLanguage.ENGLISH) {
-                    "Firebase App Check verification failed (${rootMsg}). Check internet and Google Play Services, or install the latest Release APK (RADHA-AI.apk)."
+                    "Firebase App Check failed ($rootMsg) [$diag]. If sideloaded from GitHub, register this APK's signing SHA-256 and reCAPTCHA/Play Integrity or a Debug Token in Firebase Console → App Check."
                 } else {
-                    "Firebase App Check सत्यापन विफल हुआ (${rootMsg})। कृपया इंटरनेट व Google Play Services जांचें और नवीनतम Release APK (RADHA-AI.apk) इंस्टॉल करें।"
+                    "Firebase App Check विफल ($rootMsg) [$diag]। GitHub से sideload किए गए APK के लिए Firebase Console → App Check में इस APK का SHA-256 / reCAPTCHA या Debug Token रजिस्टर करना ज़रूरी है।"
                 }
                 throw IllegalStateException(appCheckMsg, root)
             }
