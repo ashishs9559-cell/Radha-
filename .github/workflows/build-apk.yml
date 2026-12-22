@@ -83,29 +83,75 @@ jobs:
             "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
           }
 
-      - name: Prepare release signing keystore
+      - name: Prepare permanent release signing keystore
         env:
           UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
           SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          KEYSTORE_FILE="${{ runner.temp }}/upload-key.jks"
-          if [ -n "$UPLOAD_KEYSTORE_BASE64" ]; then
-            printf '%s' "$UPLOAD_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
-            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-            echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
-          else
-            PASS="$(openssl rand -hex 16)"
-            echo "::add-mask::$PASS"
-            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
-              -storepass "$PASS" -alias upload -keypass "$PASS" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=RADHA AI,O=Android,C=IN"
-            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-            echo "STORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
+          set -euo pipefail
+
+          MISSING=0
+          if [ -z "${UPLOAD_KEYSTORE_BASE64//[[:space:]]/}" ]; then
+            echo "::error::Missing required GitHub Secret: UPLOAD_KEYSTORE_BASE64"
+            MISSING=1
           fi
+          if [ -z "$SECRET_STORE_PASSWORD" ]; then
+            echo "::error::Missing required GitHub Secret: STORE_PASSWORD"
+            MISSING=1
+          fi
+          if [ -z "$SECRET_KEY_PASSWORD" ]; then
+            echo "::error::Missing required GitHub Secret: KEY_PASSWORD"
+            MISSING=1
+          fi
+          if [ "$MISSING" -ne 0 ]; then
+            echo "::error::Permanent release signing secrets are required. Refusing to generate a temporary keystore."
+            exit 1
+          fi
+
+          KEYSTORE_FILE="${{ runner.temp }}/upload-key.jks"
+          if ! printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"; then
+            rm -f "$KEYSTORE_FILE"
+            echo "::error::Failed to decode UPLOAD_KEYSTORE_BASE64. Verify the secret contains valid Base64 data."
+            exit 1
+          fi
+
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            rm -f "$KEYSTORE_FILE"
+            echo "::error::Decoded upload keystore file is empty. Check UPLOAD_KEYSTORE_BASE64 secret encoding."
+            exit 1
+          fi
+
+          echo "=== Keystore Certificate Fingerprints (alias: upload) ==="
+          KEYTOOL_OUT="$(keytool -J-Duser.language=en -list -v -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASSWORD" -alias upload)" || {
+            rm -f "$KEYSTORE_FILE"
+            echo "::error::Unable to read permanent keystore with alias 'upload'. Verify STORE_PASSWORD and that the keystore contains alias 'upload'."
+            exit 1
+          }
+
+          if ! echo "$KEYTOOL_OUT" | grep -q "PrivateKeyEntry"; then
+            rm -f "$KEYSTORE_FILE"
+            echo "::error::Keystore alias 'upload' is not a PrivateKeyEntry. Cannot sign release APK."
+            exit 1
+          fi
+
+          KEYSTORE_SHA1="$(echo "$KEYTOOL_OUT" | grep -m1 -E 'SHA-?1:' | sed -E 's/.*SHA-?1:[[:space:]]*//' | tr -d '[:space:]' || true)"
+          KEYSTORE_SHA256="$(echo "$KEYTOOL_OUT" | grep -m1 -E 'SHA-?256:' | sed -E 's/.*SHA-?256:[[:space:]]*//' | tr -d '[:space:]' || true)"
+          if [ -z "$KEYSTORE_SHA1" ] || [ -z "$KEYSTORE_SHA256" ]; then
+            rm -f "$KEYSTORE_FILE"
+            echo "::error::Could not extract SHA-1 and SHA-256 fingerprints from alias 'upload'."
+            exit 1
+          fi
+
+          echo "$KEYTOOL_OUT" | grep -E "Alias name:|Entry type:|Owner:|Issuer:|Valid from:" || true
+          echo "Keystore SHA-1:   $KEYSTORE_SHA1"
+          echo "Keystore SHA-256: $KEYSTORE_SHA256"
+
+          EXPECTED_SHA256="$(echo "$KEYSTORE_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+          echo "EXPECTED_KEYSTORE_SHA256=$EXPECTED_SHA256" >> "$GITHUB_ENV"
+          echo "KEYSTORE_SHA1_COLON=$KEYSTORE_SHA1" >> "$GITHUB_ENV"
+          echo "KEYSTORE_SHA256_COLON=$KEYSTORE_SHA256" >> "$GITHUB_ENV"
 
       - name: Make gradlew executable
         run: chmod +x gradlew
@@ -114,10 +160,68 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build Release APK (reCAPTCHA App Check enabled)
-        run: ./gradlew :app:assembleRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" --no-daemon
+        env:
+          KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_PATH:-}" ] || [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::error::KEYSTORE_PATH is missing or decoded keystore file does not exist."
+            exit 1
+          fi
+          if [ -z "${STORE_PASSWORD:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "::error::STORE_PASSWORD or KEY_PASSWORD is missing for Gradle release signing."
+            exit 1
+          fi
+          ./gradlew :app:assembleRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" --no-daemon
 
-      - name: Prepare RADHA-AI.apk
-        run: cp app/build/outputs/apk/release/app-release.apk RADHA-AI.apk
+      - name: Prepare and verify signed RADHA-AI.apk
+        run: |
+          set -euo pipefail
+          SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -s "$SRC_APK" ]; then
+            echo "::error::Expected signed release APK not found at $SRC_APK. Refusing to upload."
+            exit 1
+          fi
+          cp "$SRC_APK" RADHA-AI.apk
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$SDK_ROOT/build-tools/36.0.0/apksigner"
+          if [ ! -x "$APKSIGNER" ]; then
+            APKSIGNER="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $SDK_ROOT/build-tools. Cannot verify APK signature; refusing to publish."
+            exit 1
+          fi
+
+          echo "=== Verifying APK Signature with $APKSIGNER ==="
+          VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs RADHA-AI.apk)" || {
+            echo "::error::APK signature verification FAILED! Refusing to upload unsigned or invalid APK."
+            exit 1
+          }
+          echo "$VERIFY_OUT"
+
+          APK_SHA1="$(echo "$VERIFY_OUT" | grep -m1 -E 'certificate SHA-1 digest:' | sed -E 's/.*digest:[[:space:]]*//' | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]' || true)"
+          APK_SHA256="$(echo "$VERIFY_OUT" | grep -m1 -E 'certificate SHA-256 digest:' | sed -E 's/.*digest:[[:space:]]*//' | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]' || true)"
+          if [ -z "$APK_SHA1" ] || [ -z "$APK_SHA256" ]; then
+            echo "::error::Could not extract SHA-1/SHA-256 certificate digests from apksigner output."
+            exit 1
+          fi
+
+          if [ -z "${EXPECTED_KEYSTORE_SHA256:-}" ] || [ "$APK_SHA256" != "$EXPECTED_KEYSTORE_SHA256" ]; then
+            echo "::error::APK SHA-256 ($APK_SHA256) does NOT match permanent keystore SHA-256 (${EXPECTED_KEYSTORE_SHA256:-missing})! Refusing to publish."
+            exit 1
+          fi
+
+          echo "=== Final APK Signing Fingerprints (use in Firebase Console) ==="
+          echo "SHA-1 (hex):     $APK_SHA1"
+          echo "SHA-1 (colon):   ${KEYSTORE_SHA1_COLON:-unavailable}"
+          echo "SHA-256 (hex):   $APK_SHA256"
+          echo "SHA-256 (colon): ${KEYSTORE_SHA256_COLON:-unavailable}"
+          echo "Signature match verified against permanent keystore alias 'upload'."
+          ls -lh RADHA-AI.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -135,3 +239,7 @@ jobs:
           body: Download `RADHA-AI.apk` (Release build with reCAPTCHA App Check). If upgrading from an older Debug APK, uninstall the old app before installing this APK.
           files: RADHA-AI.apk
           make_latest: true
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/upload-key.jks"
