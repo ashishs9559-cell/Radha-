@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.ai.ensureReleaseAppCheckConfigured
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,6 +28,7 @@ class WakeWordService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureReleaseAppCheckConfigured(this)
         RadhaAppGraph.ensureInitialized(this)
 
         if (intent?.action == WakeWordNotificationHelper.ACTION_PAUSE_WAKE_WORD) {

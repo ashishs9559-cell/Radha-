@@ -10,6 +10,10 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
+import com.example.ai.clearAppCheckCooldownOnSuccess
+import com.example.ai.isAppCheckErrorMessage
+import com.example.ai.isAppCheckInCooldown
+import com.example.ai.recordAppCheckFailure
 import com.example.data.AssistantLanguage
 import com.example.data.VoicePersona
 import com.google.firebase.Firebase
@@ -113,7 +117,7 @@ class GeminiNaturalVoiceProvider(
         scope: CoroutineScope,
         onStateChange: (isSpeaking: Boolean, messageId: Long?, label: String?) -> Unit
     ): Boolean {
-        if (!isAvailable || !request.femalePreferred) return false
+        if (!isAvailable || !request.femalePreferred || isAppCheckInCooldown()) return false
 
         val voiceName = request.voicePersona.geminiVoiceName
         val label = "RADHA Human ($voiceName)"
@@ -144,6 +148,7 @@ class GeminiNaturalVoiceProvider(
                             }
                             if (!receivedAudio) {
                                 receivedAudio = true
+                                clearAppCheckCooldownOnSuccess()
                                 if (!firstChunkSignal.isCompleted) {
                                     firstChunkSignal.complete(true)
                                 }
@@ -176,6 +181,9 @@ class GeminiNaturalVoiceProvider(
                 }
                 throw e
             } catch (e: Exception) {
+                if (isAppCheckErrorMessage(e.message)) {
+                    recordAppCheckFailure(e.message)
+                }
                 Log.w(TAG, "Gemini natural TTS unavailable; falling back to device TTS: ${e.message}")
                 if (!firstChunkSignal.isCompleted) {
                     firstChunkSignal.complete(receivedAudio)

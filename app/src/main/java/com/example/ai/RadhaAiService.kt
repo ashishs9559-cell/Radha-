@@ -101,7 +101,7 @@ object AiRetryPolicy {
                 return true
             }
             val msg = current.message.orEmpty().lowercase()
-            if (msg.contains("app check") || msg.contains("appcheck") ||
+            if (isAppCheckErrorMessage(msg) ||
                 NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)
             ) {
                 return false
@@ -266,6 +266,19 @@ class FirebaseRadhaAiService : RadhaAiService {
 
         val effectivePrompt = "$ownerContext\n$userMessage$languageDirective"
 
+        if (isAppCheckInCooldown()) {
+            val diag = fetchAppCheckTokenDiagnostic(skipRemoteProbeIfCoolingDown = true)
+            val waitSecs = remainingAppCheckCooldownSeconds()
+            throw IllegalStateException(
+                buildAppCheckUserMessage(
+                    preferredLanguage = preferredLanguage,
+                    failureKind = lastAppCheckFailureKind(),
+                    diag = diag,
+                    waitSecs = waitSecs
+                )
+            )
+        }
+
         var lastError: Exception? = null
         try {
             val streamAttempt: suspend (GenerativeModel) -> Unit = { candidateModel ->
@@ -281,6 +294,7 @@ class FirebaseRadhaAiService : RadhaAiService {
                 if (accumulated.isBlank()) {
                     throw IllegalStateException("Model returned an empty response.")
                 }
+                clearAppCheckCooldownOnSuccess()
             }
 
             try {
@@ -321,16 +335,17 @@ class FirebaseRadhaAiService : RadhaAiService {
                 }
                 throw IllegalStateException(initMessage, root)
             }
-            if (rootMsg.contains("App Check", ignoreCase = true) ||
-                rootMsg.contains("AppCheck", ignoreCase = true)
-            ) {
-                val diag = fetchAppCheckTokenDiagnostic()
+            if (isAppCheckErrorMessage(rootMsg)) {
+                val waitSecs = recordAppCheckFailure(rootMsg)
+                val diag = fetchAppCheckTokenDiagnostic(skipRemoteProbeIfCoolingDown = true)
                 Log.e(TAG, "App Check diagnostic: $diag")
-                val appCheckMsg = if (preferredLanguage == AssistantLanguage.ENGLISH) {
-                    "Firebase App Check failed ($rootMsg) [$diag]. If sideloaded from GitHub, register this APK's signing SHA-256 and reCAPTCHA/Play Integrity or a Debug Token in Firebase Console → App Check."
-                } else {
-                    "Firebase App Check विफल ($rootMsg) [$diag]। GitHub से sideload किए गए APK के लिए Firebase Console → App Check में इस APK का SHA-256 / reCAPTCHA या Debug Token रजिस्टर करना ज़रूरी है।"
-                }
+                val appCheckMsg = buildAppCheckUserMessage(
+                    preferredLanguage = preferredLanguage,
+                    failureKind = classifyAppCheckFailure(rootMsg),
+                    diag = diag,
+                    waitSecs = waitSecs,
+                    rawError = rootMsg
+                )
                 throw IllegalStateException(appCheckMsg, root)
             }
             if (AiRetryPolicy.isTransientHighDemandError(root)) {
@@ -353,6 +368,18 @@ class FirebaseRadhaAiService : RadhaAiService {
         screenSnapshot: String,
         preferredLanguage: AssistantLanguage
     ): ScreenActionPlan {
+        if (isAppCheckInCooldown()) {
+            return ScreenActionPlan(
+                action = "NONE",
+                target = "",
+                inputText = "",
+                spokenFeedback = if (preferredLanguage == AssistantLanguage.ENGLISH) {
+                    "App Check is cooling down right now. Please try again shortly."
+                } else {
+                    "App Check अभी cooldown में है। कृपया कुछ सेकंड बाद फिर कोशिश करें।"
+                }
+            )
+        }
         val languageDirective = when (preferredLanguage) {
             AssistantLanguage.ENGLISH -> "Respond SPOKEN in concise English (1-2 sentences)."
             AssistantLanguage.HINDI -> "Respond SPOKEN in concise natural Hindi (Devanagari script, 1-2 sentences)."
@@ -398,6 +425,9 @@ class FirebaseRadhaAiService : RadhaAiService {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (isAppCheckErrorMessage(e.message)) {
+                recordAppCheckFailure(e.message)
+            }
             Log.w(TAG, "Screen action planner fallback triggered", e)
             ScreenActionPlan(
                 action = "NONE",
@@ -456,6 +486,18 @@ class FirebaseRadhaAiService : RadhaAiService {
             image(bitmap)
             text("[Owner: $safeOwner] $prompt $langHint Keep it concise (2-3 crisp sentences).")
         }
+        if (isAppCheckInCooldown()) {
+            val diag = fetchAppCheckTokenDiagnostic(skipRemoteProbeIfCoolingDown = true)
+            val waitSecs = remainingAppCheckCooldownSeconds()
+            throw IllegalStateException(
+                buildAppCheckUserMessage(
+                    preferredLanguage = preferredLanguage,
+                    failureKind = lastAppCheckFailureKind(),
+                    diag = diag,
+                    waitSecs = waitSecs
+                )
+            )
+        }
         try {
             val streamImageAttempt: suspend (GenerativeModel) -> Unit = { model ->
                 val accumulated = StringBuilder()
@@ -469,6 +511,7 @@ class FirebaseRadhaAiService : RadhaAiService {
                 if (accumulated.isBlank()) {
                     throw IllegalStateException("RADHA could not describe this photo right now.")
                 }
+                clearAppCheckCooldownOnSuccess()
             }
 
             try {
@@ -494,11 +537,56 @@ class FirebaseRadhaAiService : RadhaAiService {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            if (isAppCheckErrorMessage(msg)) {
+                val waitSecs = recordAppCheckFailure(msg)
+                val diag = fetchAppCheckTokenDiagnostic(skipRemoteProbeIfCoolingDown = true)
+                Log.e(TAG, "Image App Check diagnostic: $diag")
+                throw IllegalStateException(
+                    buildAppCheckUserMessage(
+                        preferredLanguage = preferredLanguage,
+                        failureKind = classifyAppCheckFailure(msg),
+                        diag = diag,
+                        waitSecs = waitSecs,
+                        rawError = msg
+                    ),
+                    e
+                )
+            }
             Log.e(TAG, "Image vision analysis failed", e)
             throw IllegalStateException(
                 e.localizedMessage ?: "Unable to analyze the selected photo right now.",
                 e
             )
+        }
+    }
+
+    private fun buildAppCheckUserMessage(
+        preferredLanguage: AssistantLanguage,
+        failureKind: AppCheckFailureKind,
+        diag: String,
+        waitSecs: Long,
+        rawError: String? = null
+    ): String {
+        val rawPart = rawError?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        return if (preferredLanguage == AssistantLanguage.ENGLISH) {
+            when (failureKind) {
+                AppCheckFailureKind.THROTTLED_TOO_MANY_ATTEMPTS ->
+                    "Firebase App Check is rate-limited (Too many attempts)$rawPart. Waiting ${waitSecs}s before retrying [$diag]. Verify permanent SHA-256 and Android reCAPTCHA Enterprise key in Firebase/Google Cloud Console."
+                AppCheckFailureKind.ATTESTATION_FAILED_403 ->
+                    "Firebase App Check attestation rejected (403)$rawPart [$diag]. Register this APK's permanent SHA-1/SHA-256 and verify the Android reCAPTCHA Enterprise key for com.aistudio.radhaai.vxkqpm in Console."
+                else ->
+                    "Firebase App Check failed$rawPart [$diag]. Retry after ${waitSecs}s."
+            }
+        } else {
+            when (failureKind) {
+                AppCheckFailureKind.THROTTLED_TOO_MANY_ATTEMPTS ->
+                    "Firebase App Check पर बहुत अधिक प्रयासों के कारण अस्थायी रोक (Too many attempts) लगी है$rawPart। कृपया ${waitSecs} सेकंड रुककर फिर कोशिश करें [$diag]। Firebase/Google Cloud Console में स्थायी SHA-256 व Android reCAPTCHA Enterprise key की जाँच करें।"
+                AppCheckFailureKind.ATTESTATION_FAILED_403 ->
+                    "Firebase App Check सत्यापन अस्वीकृत हुआ (403)$rawPart [$diag]। Console में इस APK का स्थायी SHA-1/SHA-256 और package com.aistudio.radhaai.vxkqpm की Android reCAPTCHA Enterprise key सही से रजिस्टर करें।"
+                else ->
+                    "Firebase App Check विफल$rawPart [$diag]। कृपया ${waitSecs} सेकंड बाद फिर कोशिश करें।"
+            }
         }
     }
 }
