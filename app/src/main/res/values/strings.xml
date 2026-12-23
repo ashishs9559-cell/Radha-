@@ -145,7 +145,6 @@
     <string name="home_tile_photo">Photo</string>
     <string name="home_tile_photo_sub">Capture &amp; Edit</string>
     <string name="home_card_weather">Weather</string>
-    <string name="home_card_weather_sub">Tap for Forecast</string>
     <string name="home_card_today">Today</string>
     <string name="home_card_mood">AI Mood</string>
     <string name="home_talk_bar_hint">Tap to Talk or Say \"Hey RADHA\"</string>
@@ -167,7 +166,10 @@
     <!-- Default Launcher & All Apps Drawer -->
     <string name="cd_open_all_apps">Open All Apps Drawer</string>
     <string name="all_apps_title">All Apps</string>
-    <string name="all_apps_count">%1$d installed</string>
+    <plurals name="all_apps_count">
+        <item quantity="one">%1$d app installed</item>
+        <item quantity="other">%1$d apps installed</item>
+    </plurals>
     <string name="all_apps_search_hint">Search installed apps…</string>
     <string name="all_apps_empty">No matching apps found</string>
     <string name="all_apps_loading">Loading installed apps…</string>

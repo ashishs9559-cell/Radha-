@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.BatteryManager
+import androidx.core.net.toUri
 import com.example.control.AndroidAppController
 import com.example.control.ScreenAutomationCoordinator
 import com.example.data.AppControlResult
@@ -83,7 +84,7 @@ class CommandRouter(
         )
         return try {
             val encoded = URLEncoder.encode(destination, "UTF-8")
-            val mapsUri = Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$encoded")
+            val mapsUri = "https://www.google.com/maps/dir/?api=1&destination=$encoded".toUri()
             val intent = Intent(Intent.ACTION_VIEW, mapsUri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -114,7 +115,7 @@ class CommandRouter(
             feedbackMessage = "Messaging is unavailable right now."
         )
         return try {
-            val smsUri = Uri.parse("smsto:${Uri.encode(recipient)}")
+            val smsUri = "smsto:${Uri.encode(recipient)}".toUri()
             val intent = Intent(Intent.ACTION_SENDTO, smsUri).apply {
                 putExtra("sms_body", body)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

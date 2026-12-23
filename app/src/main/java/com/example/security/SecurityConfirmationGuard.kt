@@ -106,8 +106,9 @@ object SecurityConfirmationGuard {
         val text = rawInput.trim()
         if (text.isBlank()) return null
 
-        // Never block simple local inquiries like "what is UPI" or "how does OTP work"
+        // Never block simple local inquiries like "what is UPI payment?" or "how does OTP work"
         val lower = text.lowercase(Locale.ROOT)
+        val hasActionVerb = Regex("\\b(send|pay|bhejo|delete|transfer)\\b").containsMatchIn(lower)
         val isInformationalQuestion = (
             lower.startsWith("what is ") ||
                 lower.startsWith("how does ") ||
@@ -117,7 +118,7 @@ object SecurityConfirmationGuard {
                 lower.contains("kya hai") ||
                 lower.contains("समझाओ") ||
                 lower.contains("क्या है")
-            ) && !lower.contains("send") && !lower.contains("pay") && !lower.contains("bhejo") && !lower.contains("delete")
+            ) && !hasActionVerb
         if (isInformationalQuestion) return null
 
         val category = when {

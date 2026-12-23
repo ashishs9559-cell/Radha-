@@ -1,6 +1,7 @@
 package com.example.control
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -323,6 +324,7 @@ class ReminderScheduler(private val context: Context) {
 
     private val appContext = context.applicationContext
 
+    @SuppressLint("MissingPermission")
     fun scheduleReminder(
         memoryId: Long,
         content: String,

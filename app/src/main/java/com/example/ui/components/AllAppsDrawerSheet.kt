@@ -1,10 +1,10 @@
 package com.example.ui.components
 
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import androidx.activity.compose.BackHandler
+import androidx.core.graphics.createBitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -185,7 +186,7 @@ fun AllAppsDrawerOverlay(
                                 color = StarlightWhite
                             )
                             Text(
-                                text = stringResource(R.string.all_apps_count, filteredApps.size),
+                                text = pluralStringResource(R.plurals.all_apps_count, filteredApps.size, filteredApps.size),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = SoftSlate
                             )
@@ -441,7 +442,7 @@ private fun drawableToImageBitmap(drawable: Drawable, sizePx: Int): ImageBitmap?
         }
         val width = if (drawable.intrinsicWidth > 0) drawable.intrinsicWidth.coerceAtMost(sizePx) else sizePx
         val height = if (drawable.intrinsicHeight > 0) drawable.intrinsicHeight.coerceAtMost(sizePx) else sizePx
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(width, height)
         val canvas = Canvas(bitmap)
         drawable.setBounds(0, 0, canvas.width, canvas.height)
         drawable.draw(canvas)

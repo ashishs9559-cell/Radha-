@@ -320,17 +320,25 @@ suspend fun fetchAppCheckTokenDiagnostic(skipRemoteProbeIfCoolingDown: Boolean =
                             }
                         }
                         .addOnFailureListener { err ->
-                            val rawMsg = err.message.orEmpty()
+                            val rawMsg = buildString {
+                                append(err.message.orEmpty())
+                                val cause = err.cause
+                                if (cause != null && !cause.message.isNullOrBlank() &&
+                                    !err.message.orEmpty().contains(cause.message.orEmpty())
+                                ) {
+                                    append(" | cause=${cause.javaClass.simpleName}: ${cause.message}")
+                                }
+                            }
                             val kind = classifyAppCheckFailure(rawMsg)
                             val waitSecs = recordAppCheckFailure(rawMsg)
                             val hint = failureHintTag(kind)
-                            val detail = "${err.javaClass.simpleName}: ${rawMsg.take(140)}$hint, retryAfter=${waitSecs}s"
+                            val detail = "${err.javaClass.simpleName}: ${rawMsg.take(220)}$hint, retryAfter=${waitSecs}s"
                             if (cont.isActive) cont.resume(detail)
                         }
                 } catch (e: Exception) {
                     val rawMsg = e.message.orEmpty()
                     val waitSecs = recordAppCheckFailure(rawMsg)
-                    val detail = "${e.javaClass.simpleName}: ${rawMsg.take(140)}, retryAfter=${waitSecs}s"
+                    val detail = "${e.javaClass.simpleName}: ${rawMsg.take(220)}, retryAfter=${waitSecs}s"
                     if (cont.isActive) cont.resume(detail)
                 }
             }
@@ -380,6 +388,7 @@ private fun resolveSigningSha256(context: Context): String? {
     }
 }
 
+@SuppressLint("DiscouragedApi")
 private fun resolveRecaptchaSiteKey(context: Context): String? {
     val resId = context.resources.getIdentifier(
         RECAPTCHA_SITE_KEY_RES,

@@ -336,12 +336,26 @@ class FirebaseRadhaAiService : RadhaAiService {
                 throw IllegalStateException(initMessage, root)
             }
             if (isAppCheckErrorMessage(rootMsg)) {
-                val waitSecs = recordAppCheckFailure(rootMsg)
-                val diag = fetchAppCheckTokenDiagnostic(skipRemoteProbeIfCoolingDown = true)
+                val rootKind = classifyAppCheckFailure(rootMsg)
+                val shouldProbeUnderlying = !isAppCheckInCooldown() && rootKind == AppCheckFailureKind.OTHER
+                val diag: String
+                val waitSecs: Long
+                if (shouldProbeUnderlying) {
+                    diag = fetchAppCheckTokenDiagnostic(skipRemoteProbeIfCoolingDown = true)
+                    waitSecs = if (isAppCheckInCooldown()) remainingAppCheckCooldownSeconds() else recordAppCheckFailure(rootMsg)
+                } else {
+                    waitSecs = recordAppCheckFailure(rootMsg)
+                    diag = fetchAppCheckTokenDiagnostic(skipRemoteProbeIfCoolingDown = true)
+                }
+                val effectiveKind = if (lastAppCheckFailureKind() != AppCheckFailureKind.NONE) {
+                    lastAppCheckFailureKind()
+                } else {
+                    rootKind
+                }
                 Log.e(TAG, "App Check diagnostic: $diag")
                 val appCheckMsg = buildAppCheckUserMessage(
                     preferredLanguage = preferredLanguage,
-                    failureKind = classifyAppCheckFailure(rootMsg),
+                    failureKind = effectiveKind,
                     diag = diag,
                     waitSecs = waitSecs,
                     rawError = rootMsg
@@ -539,13 +553,27 @@ class FirebaseRadhaAiService : RadhaAiService {
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
             if (isAppCheckErrorMessage(msg)) {
-                val waitSecs = recordAppCheckFailure(msg)
-                val diag = fetchAppCheckTokenDiagnostic(skipRemoteProbeIfCoolingDown = true)
+                val msgKind = classifyAppCheckFailure(msg)
+                val shouldProbeUnderlying = !isAppCheckInCooldown() && msgKind == AppCheckFailureKind.OTHER
+                val diag: String
+                val waitSecs: Long
+                if (shouldProbeUnderlying) {
+                    diag = fetchAppCheckTokenDiagnostic(skipRemoteProbeIfCoolingDown = true)
+                    waitSecs = if (isAppCheckInCooldown()) remainingAppCheckCooldownSeconds() else recordAppCheckFailure(msg)
+                } else {
+                    waitSecs = recordAppCheckFailure(msg)
+                    diag = fetchAppCheckTokenDiagnostic(skipRemoteProbeIfCoolingDown = true)
+                }
+                val effectiveKind = if (lastAppCheckFailureKind() != AppCheckFailureKind.NONE) {
+                    lastAppCheckFailureKind()
+                } else {
+                    msgKind
+                }
                 Log.e(TAG, "Image App Check diagnostic: $diag")
                 throw IllegalStateException(
                     buildAppCheckUserMessage(
                         preferredLanguage = preferredLanguage,
-                        failureKind = classifyAppCheckFailure(msg),
+                        failureKind = effectiveKind,
                         diag = diag,
                         waitSecs = waitSecs,
                         rawError = msg
